@@ -2,9 +2,9 @@ syntax = "proto3";
 
 package runner.v1;
 
+import "v1/nix-support.proto";
 import "v1/store.proto";
 import "v1/store/derivation.proto";
-import "v1/nix-support.proto";
 
 option java_multiple_files = true;
 option java_outer_classname = "RunnerProto";
@@ -23,6 +23,7 @@ service RunnerService {
   rpc RequestPresignedUrl(PresignedUrlRequest) returns (PresignedUrlResponse) {}
   rpc RequestMultipartParts(MultipartPartsRequest) returns (MultipartPartsResponse) {}
   rpc NotifyPresignedUploadComplete(PresignedUploadComplete) returns (Empty) {}
+  rpc CreateBuild(CreateBuildRequest) returns (CreateBuildResponse) {}
 }
 
 message Empty {}
@@ -318,4 +319,13 @@ message PresignedUploadComplete {
   bool nar_already_present = 15;
   // Bucket echoed from PresignedNarResponse.
   optional string bucket = 16;
+}
+
+message CreateBuildRequest {
+  int32 jobset_id = 1;
+  repeated nix.store.v1.StorePath drv_paths = 2;
+}
+
+message CreateBuildResponse {
+  map<string, int32> build_ids = 1;
 }

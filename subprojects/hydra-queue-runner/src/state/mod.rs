@@ -1428,6 +1428,42 @@ impl State {
         Ok(())
     }
 
+    /// Queue an unevaluated build per derivation under `jobset_id`, keyed
+    /// by the printed drv path.
+    #[tracing::instrument(skip(self), err)]
+    pub async fn queue_builds(
+        &self,
+        jobset_id: i32,
+        drv_paths: &[StorePath],
+    ) -> Result<HashMap<String, BuildID>, StateError> {
+        let store_dir = self.connector.store_dir();
+        let mut entries = Vec::with_capacity(drv_paths.len());
+        for drv_path in drv_paths {
+            let drv = self.read_derivation(drv_path).await?;
+            let system = std::str::from_utf8(&drv.platform)
+                .map_err(StateError::InvalidPlatformUtf8)?
+                .to_owned();
+            entries.push((
+                store_dir.display(drv_path).to_string(),
+                system,
+                drv.name.to_string(),
+            ));
+        }
+
+        let mut db = self.db.get().await?;
+        let mut tx = db.begin_transaction().await?;
+        let mut build_ids = HashMap::with_capacity(entries.len());
+        for (drv_path, system, job) in entries {
+            let id = tx
+                .insert_unevaluated_build(jobset_id, &job, &drv_path, &system, false)
+                .await?;
+            build_ids.insert(drv_path, id);
+        }
+        tx.notify_builds_added().await?;
+        tx.commit().await?;
+        Ok(build_ids)
+    }
+
     #[tracing::instrument(skip(self), err)]
     pub(crate) async fn manually_add_queue_build(
         self: &Arc<Self>,
