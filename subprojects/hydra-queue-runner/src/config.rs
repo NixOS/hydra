@@ -312,6 +312,17 @@ struct AppConfig {
     // The queue runner won't upload a path again within this window, even if the store deleted it.
     #[serde(default = "default_presence_cache_ttl_in_s")]
     presence_cache_ttl_in_s: u64,
+
+    #[serde(default)]
+    ofborg: Option<OfborgConfig>,
+}
+
+/// Builds of this jobset are scheduled through the ofborg queue.
+#[derive(Debug, serde::Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct OfborgConfig {
+    pub jobset_id: i32,
 }
 
 /// A token entry with optional feature restrictions.
@@ -363,6 +374,7 @@ pub struct PreparedApp {
     pub forced_substituters: Vec<String>,
     pub overflow_store: Option<OverflowStore>,
     pub presence_cache_ttl: std::time::Duration,
+    ofborg: Option<OfborgConfig>,
 }
 
 impl TryFrom<AppConfig> for PreparedApp {
@@ -456,6 +468,7 @@ impl TryFrom<AppConfig> for PreparedApp {
             forced_substituters: val.forced_substituters,
             overflow_store: val.overflow_store,
             presence_cache_ttl: std::time::Duration::from_secs(val.presence_cache_ttl_in_s),
+            ofborg: val.ofborg,
         })
     }
 }
@@ -710,6 +723,19 @@ impl App {
     pub fn get_enable_fod_checker(&self) -> bool {
         let inner = self.inner.load();
         inner.enable_fod_checker
+    }
+
+    #[must_use]
+    pub fn get_ofborg_config(&self) -> Option<OfborgConfig> {
+        self.inner.load().ofborg
+    }
+
+    /// Queues in use: ofborg only when it is configured.
+    pub fn queue_types(&self) -> impl Iterator<Item = crate::state::QueueType> {
+        let ofborg = self.get_ofborg_config().is_some();
+        crate::state::QueueType::ALL
+            .into_iter()
+            .filter(move |t| ofborg || *t == crate::state::QueueType::Main)
     }
 
     #[must_use]

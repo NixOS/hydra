@@ -1052,7 +1052,7 @@ impl PromMetrics {
         self.avg_runnable_time_per_machine_type.reset();
         self.wait_time_per_machine_type.reset();
         self.unfinished_per_machine_type.reset();
-        for queue_type in super::QueueType::ALL {
+        for queue_type in state.config.queue_types() {
             let name = queue_type.as_str();
             for (t, s) in state.queues.get_stats_per_queue(queue_type).await {
                 let labels = [name, t.as_str()];

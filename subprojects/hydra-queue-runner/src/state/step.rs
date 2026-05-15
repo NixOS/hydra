@@ -199,6 +199,9 @@ pub struct Step {
     upload_scheduled: AtomicBool,
     pub atomic_state: StepAtomicState,
     state: parking_lot::RwLock<StepState>,
+
+    /// Scheduled through the ofborg queue instead of the main queue.
+    pub is_ofborg: bool,
 }
 
 impl PartialEq for Step {
@@ -245,7 +248,11 @@ impl Hash for ByPtr {
 
 impl Step {
     #[must_use]
-    pub fn new(drv_path: StorePath, pending_runnable: PendingRunnable) -> Arc<Self> {
+    pub fn new(
+        drv_path: StorePath,
+        pending_runnable: PendingRunnable,
+        is_ofborg: bool,
+    ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             drv_path,
             drv_info: arc_swap::ArcSwapOption::from(None),
@@ -261,6 +268,7 @@ impl Step {
                 jiff::Timestamp::UNIX_EPOCH,
             ),
             state: parking_lot::RwLock::new(StepState::new()),
+            is_ofborg,
         })
     }
 
@@ -830,6 +838,7 @@ impl Steps {
         drv_path: &StorePath,
         referring_build: Option<&Arc<Build>>,
         referring_step: Option<(&Arc<Step>, OutputNameChain)>,
+        is_ofborg: bool,
     ) -> (Arc<Step>, bool) {
         let mut is_new = false;
         let mut steps = self.inner.write();
@@ -837,11 +846,19 @@ impl Steps {
             step.upgrade().unwrap_or_else(|| {
                 steps.remove(drv_path);
                 is_new = true;
-                Step::new(drv_path.to_owned(), self.pending_runnable.clone())
+                Step::new(
+                    drv_path.to_owned(),
+                    self.pending_runnable.clone(),
+                    is_ofborg,
+                )
             })
         } else {
             is_new = true;
-            Step::new(drv_path.to_owned(), self.pending_runnable.clone())
+            Step::new(
+                drv_path.to_owned(),
+                self.pending_runnable.clone(),
+                is_ofborg,
+            )
         };
 
         step.add_referring_data(referring_build, referring_step);
@@ -911,7 +928,7 @@ mod tests {
         use crate::state::build::Build;
 
         let steps = Steps::new();
-        let (step, _) = steps.create(&drv("a"), None, None);
+        let (step, _) = steps.create(&drv("a"), None, None, false);
         let build = Build::new_debug(&drv("a"));
         step.add_referring_data(Some(&build), None);
         step.add_referring_data(Some(&build), None);
@@ -927,7 +944,7 @@ mod tests {
     #[test]
     fn pending_runnable_drained_once() {
         let steps = Steps::new();
-        let (step, _) = steps.create(&drv("a"), None, None);
+        let (step, _) = steps.create(&drv("a"), None, None, false);
         step.atomic_state.set_created(true);
         step.make_runnable();
         step.make_runnable();
@@ -941,7 +958,7 @@ mod tests {
     #[test]
     fn steps_create_and_remove() {
         let steps = Steps::new();
-        let (step, is_new) = steps.create(&drv("test"), None, None);
+        let (step, is_new) = steps.create(&drv("test"), None, None, false);
         assert!(is_new);
         assert_eq!(steps.counts().unfinished, 1);
 
@@ -954,11 +971,26 @@ mod tests {
         // c depends on b depends on a; d also depends on a. a's cp comes
         // from the longer chain through b.
         let steps = Steps::new();
-        let (c, _) = steps.create(&drv("c"), None, None);
-        let (b, _) = steps.create(&drv("b"), None, Some((&c, OutputNameChain::default())));
-        let (a, _) = steps.create(&drv("a"), None, Some((&b, OutputNameChain::default())));
-        let (d, _) = steps.create(&drv("d"), None, None);
-        let (_, is_new) = steps.create(&drv("a"), None, Some((&d, OutputNameChain::default())));
+        let (c, _) = steps.create(&drv("c"), None, None, false);
+        let (b, _) = steps.create(
+            &drv("b"),
+            None,
+            Some((&c, OutputNameChain::default())),
+            false,
+        );
+        let (a, _) = steps.create(
+            &drv("a"),
+            None,
+            Some((&b, OutputNameChain::default())),
+            false,
+        );
+        let (d, _) = steps.create(&drv("d"), None, None, false);
+        let (_, is_new) = steps.create(
+            &drv("a"),
+            None,
+            Some((&d, OutputNameChain::default())),
+            false,
+        );
         assert!(!is_new);
 
         steps.compute_critical_paths();
@@ -977,7 +1009,7 @@ mod tests {
     #[test]
     fn steps_weak_ref_dies_without_strong_ref() {
         let steps = Steps::new();
-        let (step, _) = steps.create(&drv("ephemeral"), None, None);
+        let (step, _) = steps.create(&drv("ephemeral"), None, None, false);
         assert_eq!(steps.counts().unfinished, 1);
 
         drop(step);
@@ -988,8 +1020,8 @@ mod tests {
     fn byptr_uses_identity_not_content() {
         // Distinct allocations with identical drv_path: equal under Step's
         // content Hash/Eq, but distinct under ByPtr.
-        let a = Step::new(drv("same"), PendingRunnable::default());
-        let b = Step::new(drv("same"), PendingRunnable::default());
+        let a = Step::new(drv("same"), PendingRunnable::default(), false);
+        let b = Step::new(drv("same"), PendingRunnable::default(), false);
         assert_eq!(a, b, "content equality precondition");
         assert!(!Arc::ptr_eq(&a, &b));
 
@@ -998,7 +1030,11 @@ mod tests {
         assert!(!set.insert(ByPtr(a.clone())));
         assert!(set.contains(&ByPtr(a.clone())));
         assert!(set.insert(ByPtr(b.clone())));
-        assert!(!set.contains(&ByPtr(Step::new(drv("same"), PendingRunnable::default()))));
+        assert!(!set.contains(&ByPtr(Step::new(
+            drv("same"),
+            PendingRunnable::default(),
+            false
+        ))));
         assert_eq!(set.len(), 2);
     }
 }

@@ -767,8 +767,11 @@ mod tests {
         let now = jiff::Timestamp::now();
         for (queue_type, name) in [(QueueType::Main, "main"), (QueueType::OfBorg, "ofborg")] {
             let path = format!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-{name}.drv");
-            let step =
-                crate::state::Step::new(StorePath::from_base_path(&path).unwrap(), Arc::default());
+            let step = crate::state::Step::new(
+                StorePath::from_base_path(&path).unwrap(),
+                Arc::default(),
+                queue_type == QueueType::OfBorg,
+            );
             queues
                 .insert_new_jobs(
                     queue_type,

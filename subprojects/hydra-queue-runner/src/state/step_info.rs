@@ -278,6 +278,7 @@ mod tests {
         let step = Step::new(
             StorePath::from_base_path("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-test.drv").unwrap(),
             Arc::default(),
+            false,
         );
 
         step.atomic_state

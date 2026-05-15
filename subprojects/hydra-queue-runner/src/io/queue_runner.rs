@@ -3,7 +3,6 @@ use std::sync::Arc;
 use hashbrown::HashMap;
 
 use super::{BuildQueueStats, Process};
-use crate::state::QueueType;
 
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,7 +72,7 @@ impl QueueRunnerStats {
         let build_count = state.builds.len();
         let jobset_count = state.jobsets.len();
         let mut queue_stats = HashMap::new();
-        for queue_type in QueueType::ALL {
+        for queue_type in state.config.queue_types() {
             let stats = state
                 .queues
                 .get_stats_per_queue(queue_type)

@@ -1845,7 +1845,7 @@ impl State {
         new_runnable.extend(self.steps.clone_runnable_throttled(300));
 
         let now = jiff::Timestamp::now();
-        let mut new_queues = HashMap::<System, Vec<StepInfo>>::with_capacity(10);
+        let mut new_queues = HashMap::<(QueueType, System), Vec<StepInfo>>::with_capacity(10);
         for r in new_runnable {
             let Some(system) = r.get_system() else {
                 continue;
@@ -1859,16 +1859,21 @@ impl State {
             }
             let step_info = StepInfo::new(r.clone());
 
+            let queue_type = if r.is_ofborg {
+                QueueType::OfBorg
+            } else {
+                QueueType::Main
+            };
             new_queues
-                .entry(system)
+                .entry((queue_type, system))
                 .or_insert_with(|| Vec::with_capacity(100))
                 .push(step_info);
         }
 
-        for (system, jobs) in new_queues {
+        for ((queue_type, system), jobs) in new_queues {
             self.queues
                 .insert_new_jobs(
-                    QueueType::Main,
+                    queue_type,
                     system,
                     jobs,
                     &now,
@@ -2858,12 +2863,17 @@ impl State {
             }
         }
 
+        let is_ofborg = self
+            .config
+            .get_ofborg_config()
+            .is_some_and(|c| c.jobset_id == build.jobset_id);
         let (step, is_new) = self.steps.create(
             &drv_path,
             referring_build.as_ref(),
             referring_step
                 .as_ref()
                 .map(|(step, relation)| (step, relation.clone())),
+            is_ofborg,
         );
         if !is_new {
             return self.recheck_existing_step(step, &drv_path, &ctx).await;
@@ -3751,11 +3761,12 @@ mod tests {
     /// A parent step and its dep, registered like `create_step` does it:
     /// the child carries the parent as rdep before the parent attaches.
     fn parent_and_child(steps: &Steps) -> (Arc<Step>, Arc<Step>) {
-        let (parent, _) = steps.create(&drv_path("parent"), None, None);
+        let (parent, _) = steps.create(&drv_path("parent"), None, None, false);
         let (child, _) = steps.create(
             &drv_path("child"),
             None,
             Some((&parent, drv::OutputNameChain::default())),
+            false,
         );
         (parent, child)
     }
