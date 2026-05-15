@@ -158,8 +158,11 @@ async fn router(
             (&hyper::Method::GET, "/status/runnable" | "/status/runnable/") => {
                 handler::status::runnable(state)
             }
-            (&hyper::Method::GET, "/status/queues" | "/status/queues/") => {
-                handler::status::queues(state).await
+            (&hyper::Method::GET, "/status/queues/main" | "/status/queues/main/") => {
+                handler::status::queues(state, crate::state::QueueType::Main).await
+            }
+            (&hyper::Method::GET, "/status/queues/ofborg" | "/status/queues/ofborg/") => {
+                handler::status::queues(state, crate::state::QueueType::OfBorg).await
             }
             (&hyper::Method::GET, "/status/queues/jobs" | "/status/queues/jobs/") => {
                 handler::status::queue_jobs(state).await
@@ -199,7 +202,10 @@ async fn router(
 mod handler {
     pub(super) mod status {
         use super::super::{Error, Response, construct_json_ok_response};
-        use crate::{io, state::State};
+        use crate::{
+            io,
+            state::{QueueType, State},
+        };
         use db::models::BuildID;
 
         #[tracing::instrument(skip(state), err)]
@@ -280,10 +286,13 @@ mod handler {
         }
 
         #[tracing::instrument(skip(state), err)]
-        pub(crate) async fn queues(state: std::sync::Arc<State>) -> Result<Response, Error> {
+        pub(crate) async fn queues(
+            state: std::sync::Arc<State>,
+            queue_type: QueueType,
+        ) -> Result<Response, Error> {
             let queues = state
                 .queues
-                .clone_inner()
+                .clone_inner(queue_type)
                 .await
                 .into_iter()
                 .map(|(s, q)| {

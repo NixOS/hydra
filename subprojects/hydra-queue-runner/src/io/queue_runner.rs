@@ -3,6 +3,7 @@ use std::sync::Arc;
 use hashbrown::HashMap;
 
 use super::{BuildQueueStats, Process};
+use crate::state::QueueType;
 
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,7 +18,8 @@ pub struct QueueRunnerStats {
     jobset_count: usize,
     step_count: i64,
     runnable_count: i64,
-    queue_stats: HashMap<crate::state::System, BuildQueueStats>,
+    /// Per queue name, per system.
+    queue_stats: HashMap<&'static str, HashMap<crate::state::System, BuildQueueStats>>,
 
     queue_checks_started: u64,
     queue_build_loads: u64,
@@ -70,15 +72,17 @@ impl QueueRunnerStats {
     pub async fn new(state: Arc<crate::state::State>) -> Self {
         let build_count = state.builds.len();
         let jobset_count = state.jobsets.len();
-        let queue_stats = {
-            state
+        let mut queue_stats = HashMap::new();
+        for queue_type in QueueType::ALL {
+            let stats = state
                 .queues
-                .get_stats_per_queue()
+                .get_stats_per_queue(queue_type)
                 .await
                 .into_iter()
                 .map(|(system, stats)| (system, stats.into()))
-                .collect()
-        };
+                .collect();
+            queue_stats.insert(queue_type.as_str(), stats);
+        }
 
         state.metrics.refresh_dynamic_metrics(&state).await;
 

@@ -120,7 +120,7 @@ pub use machine::{
     CapacityLimit, LimitReading, Machine, Message as MachineMessage, Pressure,
     Stats as MachineStats,
 };
-pub use queue::{BuildQueueStats, Queues};
+pub use queue::{BuildQueueStats, QueueType, Queues};
 pub use step::{Step, Steps};
 pub use step_info::StepInfo;
 
@@ -1868,6 +1868,7 @@ impl State {
         for (system, jobs) in new_queues {
             self.queues
                 .insert_new_jobs(
+                    QueueType::Main,
                     system,
                     jobs,
                     &now,
