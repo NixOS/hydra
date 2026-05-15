@@ -314,6 +314,19 @@ struct AppConfig {
     presence_cache_ttl_in_s: u64,
 }
 
+/// A token entry with optional feature restrictions.
+/// If `allowed_supported_features` or `allowed_mandatory_features` is `None`,
+/// the token is unrestricted for that category (full access).
+/// If `Some(vec![])`, no features of that category are allowed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct TokenEntry {
+    pub token: String,
+    #[serde(default)]
+    pub allowed_supported_features: Option<Vec<String>>,
+    #[serde(default)]
+    pub allowed_mandatory_features: Option<Vec<String>>,
+}
+
 /// Prepared configuration of the application
 #[derive(Debug)]
 #[allow(clippy::struct_excessive_bools)]
@@ -339,7 +352,7 @@ pub struct PreparedApp {
     stop_queue_run_after: Option<jiff::SignedDuration>,
     pub max_concurrent_downloads: u32,
     concurrent_upload_limit: usize,
-    token_list: Option<Vec<String>>,
+    token_list: Option<Vec<TokenEntry>>,
     pub enable_fod_checker: bool,
     pub use_presigned_uploads: bool,
     pub upload_local_outputs: bool,
@@ -449,25 +462,29 @@ impl TryFrom<AppConfig> for PreparedApp {
 
 /// Reads the configured gRPC auth tokens.
 ///
+/// A token file is either a TOML [`TokenEntry`] or a plain-text token.
+///
 /// Fails closed: if token paths are configured, every file must be readable
 /// and non-empty. A broken token file must never silently disable authentication.
 fn load_token_list(
     paths: Option<&[std::path::PathBuf]>,
-) -> Result<Option<Vec<String>>, ConfigError> {
+) -> Result<Option<Vec<TokenEntry>>, ConfigError> {
     let Some(paths) = paths else {
         return Ok(None);
     };
     paths
         .iter()
         .map(|p| {
-            let token = fs_err::read_to_string(p)
-                .map_err(ConfigError::TokenFile)?
-                .trim()
-                .to_owned();
-            if token.is_empty() {
+            let content = fs_err::read_to_string(p).map_err(ConfigError::TokenFile)?;
+            let entry = toml::from_str::<TokenEntry>(&content).unwrap_or_else(|_| TokenEntry {
+                token: content.trim().to_owned(),
+                allowed_supported_features: None,
+                allowed_mandatory_features: None,
+            });
+            if entry.token.trim().is_empty() {
                 return Err(ConfigError::EmptyTokenFile(p.clone()));
             }
-            Ok(token)
+            Ok(entry)
         })
         .collect::<Result<_, _>>()
         .map(Some)
@@ -676,12 +693,17 @@ impl App {
     }
 
     #[must_use]
-    pub fn check_if_contains_token(&self, token: &str) -> bool {
+    pub fn find_token_entry(&self, token: &str) -> Option<TokenEntry> {
         let inner = self.inner.load();
         inner
             .token_list
             .as_ref()
-            .is_some_and(|l| l.iter().any(|t| t == token))
+            .and_then(|l| l.iter().find(|t| t.token == token).cloned())
+    }
+
+    #[must_use]
+    pub fn check_if_contains_token(&self, token: &str) -> bool {
+        self.find_token_entry(token).is_some()
     }
 
     #[must_use]
@@ -760,9 +782,30 @@ mod tests {
             write_token(&dir, "a", "token-a\n"),
             write_token(&dir, "b", "  token-b  "),
         ];
+        let tokens: Vec<_> = load_token_list(Some(&paths))
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .map(|e| e.token)
+            .collect();
+        assert_eq!(tokens, ["token-a", "token-b"]);
+    }
+
+    #[test]
+    fn reads_toml_token_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [write_token(
+            &dir,
+            "a",
+            "token = \"token-a\"\nallowed_supported_features = [\"kvm\"]\n",
+        )];
         assert_eq!(
             load_token_list(Some(&paths)).unwrap(),
-            Some(vec!["token-a".to_owned(), "token-b".to_owned()])
+            Some(vec![super::TokenEntry {
+                token: "token-a".to_owned(),
+                allowed_supported_features: Some(vec!["kvm".to_owned()]),
+                allowed_mandatory_features: None,
+            }])
         );
     }
 
