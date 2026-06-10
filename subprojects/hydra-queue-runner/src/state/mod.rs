@@ -800,6 +800,9 @@ pub enum ResolutionError {
     #[error("could not create resolved build step")]
     ResolvedStepCreationFailed,
 
+    #[error("no recorded output path for {drv}^{name}")]
+    MissingRecordedOutput { drv: StorePath, name: String },
+
     #[error("output path mismatch for output `{name}` of {drv}: expected {expected}, got {actual}")]
     OutputPathMismatch {
         name: String,
@@ -1024,7 +1027,7 @@ impl State {
                 let resolved_step = match self
                     .create_step(
                         build.clone(),
-                        resolved_path,
+                        resolved_path.clone(),
                         referring_build,
                         None,
                         Arc::new(parking_lot::RwLock::new(HashSet::new())),
@@ -1034,9 +1037,28 @@ impl State {
                     .await
                 {
                     CreateStepResult::None => {
-                        return Err(StateError::from(
-                            ResolutionError::ResolvedStepCreationFailed,
-                        ));
+                        // The resolved derivation is already built, so no new
+                        // step will run. Finish the owning builds as cached and
+                        // wake dependents with the resolved outputs.
+                        let (direct, output) = match self
+                            .finish_direct_builds_cached(&step_info.step, &resolved_path)
+                            .await
+                        {
+                            Ok(finished) => finished,
+                            Err(e) => {
+                                // Nothing was recorded for the builds yet, so
+                                // unfinish the step and let it be dispatched,
+                                // and resolved, again rather than strand them.
+                                step_info.step.set_finished(false);
+                                return Err(e);
+                            }
+                        };
+                        if direct.is_empty() {
+                            self.steps.remove(step_info.step.get_drv_path());
+                        }
+                        self.finish_step_rdeps(&step_info.step, &resolved_path, &output, &direct)
+                            .await;
+                        return Ok(RealiseStepResult::Resolved);
                     }
                     CreateStepResult::Valid(step) => step,
                     CreateStepResult::PreviousFailure(step) => {
@@ -1074,14 +1096,25 @@ impl State {
                     }
                 }
 
-                // Make the resolved step the new root of the build if the old
-                // unresolved step was previously the root.
-                if *build
-                    .toplevel
-                    .compare_and_swap(&step_info.step, Some(resolved_step))
-                    == Some(step_info.step.clone())
-                {
-                    build.propagate_priorities();
+                // Make the resolved step the new root of every build whose
+                // root was the unresolved step, not just the one dispatched
+                // here; the unresolved step is finished and will never
+                // succeed for them.
+                let mut roots = step_info.step.get_direct_builds();
+                if !roots.iter().any(|b| Arc::ptr_eq(b, &build)) {
+                    roots.push(build.clone());
+                }
+                for b in roots {
+                    if *b
+                        .toplevel
+                        .compare_and_swap(&step_info.step, Some(resolved_step.clone()))
+                        == Some(step_info.step.clone())
+                    {
+                        if !Arc::ptr_eq(&b, &build) {
+                            resolved_step.add_referring_data(Some(&b), None);
+                        }
+                        b.propagate_priorities();
+                    }
                 }
 
                 // New steps runnable
@@ -2131,31 +2164,39 @@ impl State {
         }
 
         self.finish_step_rdeps(&item.step_info.step, drv_path, &output, &direct)
-            .await
+            .await;
+        Ok(())
     }
 
     /// Wake a finished step's reverse dependencies. Dynamic rdeps are
     /// handled first so the generated derivations in `output` get steps
     /// before `make_rdeps_runnable` runs.
+    ///
+    /// A dynamic rdep that cannot be handled is logged and skipped, so the
+    /// others, and `make_rdeps_runnable`, still run.
     async fn finish_step_rdeps(
         self: &Arc<Self>,
         step: &Arc<Step>,
         drv_path: &StorePath,
         output: &BuildOutput,
         direct: &[Arc<Build>],
-    ) -> Result<(), StateError> {
+    ) {
         {
             for (dep_step, output_name, relation) in step.pop_dynamic_rdeps() {
                 let Some(dependent_step) = dep_step.upgrade() else {
                     continue;
                 };
 
-                let resolved_drv = output.outputs.get(&output_name).cloned().ok_or_else(|| {
-                    StateError::from(ResolutionError::DynRdepOutputMissing {
-                        output: output_name.to_string(),
-                        drv: drv_path.clone(),
-                    })
-                })?;
+                let Some(resolved_drv) = output.outputs.get(&output_name).cloned() else {
+                    tracing::error!(
+                        "{}",
+                        ResolutionError::DynRdepOutputMissing {
+                            output: output_name.to_string(),
+                            drv: drv_path.clone(),
+                        }
+                    );
+                    continue;
+                };
 
                 // Find a build associated with this step. For intermediate steps
                 // (not top-level), `direct` is empty, so we walk the dependency
@@ -2216,8 +2257,6 @@ impl State {
 
         // always trigger dispatch, as we now might have a free machine again
         self.trigger_dispatch();
-
-        Ok(())
     }
 
     #[tracing::instrument(skip(self), fields(%machine_id, %drv_path), err)]
@@ -3085,21 +3124,28 @@ impl State {
         self.observe_input_drvs(&drv);
 
         let use_substitutes = self.config.get_use_substitutes();
+        let known_outputs = self
+            .query_known_drv_outputs(drv_path)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("Could not query known outputs, continuing: {e}");
+                BTreeMap::new()
+            });
+        // A CA floating output has no path until built; recorded build steps are the only way to find it.
         let output_paths: BTreeMap<OutputName, Option<StorePath>> = drv
             .outputs
             .iter()
             .map(|(name, output)| {
-                (
-                    name.clone(),
-                    output
-                        .path(self.connector.store_dir(), &drv.name, name)
-                        .ok()
-                        .flatten(),
-                )
+                let path = output
+                    .path(self.connector.store_dir(), &drv.name, name)
+                    .ok()
+                    .flatten()
+                    .or_else(|| known_outputs.get(name).cloned());
+                (name.clone(), path)
             })
             .collect();
         let missing_local_outputs = self
-            .missing_local_outputs(build, drv_path, &output_paths, pool)
+            .missing_local_outputs(build, drv_path, &output_paths, &known_outputs, pool)
             .await;
 
         // Handle paths that aren't in the remote store (for pushing).
@@ -3238,15 +3284,9 @@ impl State {
         build: &Arc<Build>,
         drv_path: &StorePath,
         output_paths: &BTreeMap<OutputName, Option<StorePath>>,
+        known_outputs: &BTreeMap<OutputName, StorePath>,
         pool: &Arc<daemon_client_utils::DaemonConnPool>,
     ) -> BTreeMap<OutputName, Option<StorePath>> {
-        let known_outputs = self
-            .query_known_drv_outputs(drv_path)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!("Could not query known outputs, continuing: {e}");
-                BTreeMap::new()
-            });
         let mut conn = pool.acquire().await.ok();
         let mut missing = BTreeMap::new();
         for (name, path) in output_paths {
@@ -3457,6 +3497,25 @@ impl State {
             .await
     }
 
+    /// Finish the direct builds of `step`, whose outputs are those of the
+    /// already built `drv_path`, as cached successes and drop them from
+    /// memory. Returns them with that output.
+    async fn finish_direct_builds_cached(
+        &self,
+        step: &Step,
+        drv_path: &StorePath,
+    ) -> Result<(Vec<Arc<Build>>, BuildOutput), StateError> {
+        let output = self.get_build_output_cached(drv_path).await?;
+        let mut direct = step.get_direct_builds();
+        // Lock build rows in id order so concurrent completions can't deadlock.
+        direct.sort_by_key(|b| b.id);
+        self.mark_builds_cached(&direct, &output).await?;
+        for b in &direct {
+            self.builds.remove_by_id(b.id);
+        }
+        Ok((direct, output))
+    }
+
     /// Record `builds` as cached successes with `output`, in one transaction.
     async fn mark_builds_cached(
         &self,
@@ -3498,25 +3557,44 @@ impl State {
     ) -> Result<BuildOutput, StateError> {
         let drv = self.read_derivation(drv_path).await?;
 
-        let output_paths: BTreeMap<OutputName, Option<StorePath>> = drv
+        let mut output_paths: BTreeMap<OutputName, Option<StorePath>> = drv
             .outputs
             .iter()
             .map(|(name, output)| {
-                (
-                    name.clone(),
-                    output
-                        .path(self.connector.store_dir(), &drv.name, name)
-                        .ok()
-                        .flatten(),
-                )
+                let path = output
+                    .path(self.connector.store_dir(), &drv.name, name)
+                    .ok()
+                    .flatten();
+                (name.clone(), path)
             })
             .collect();
+        // A CA floating output has no path until built; recorded build steps
+        // are the only way to find it.
+        if output_paths.values().any(Option::is_none) {
+            let known_outputs = self.query_known_drv_outputs(drv_path).await?;
+            for (name, path) in &mut output_paths {
+                if path.is_none() {
+                    *path = known_outputs.get(name).cloned();
+                }
+            }
+        }
+
+        // Finishing a build as cached writes these paths to buildoutputs, so a
+        // gap there would record NULL rather than fail loudly.
+        if let Some(name) = output_paths
+            .iter()
+            .find_map(|(n, p)| p.is_none().then_some(n))
+        {
+            return Err(ResolutionError::MissingRecordedOutput {
+                drv: drv_path.clone(),
+                name: name.to_string(),
+            }
+            .into());
+        }
+
         {
             let mut db = self.db.get().await?;
-            for out_path in output_paths.values() {
-                let Some(out_path) = out_path else {
-                    continue;
-                };
+            for out_path in output_paths.values().flatten() {
                 let Some(db_build_output) = db
                     .get_build_output_for_path(self.connector.store_dir(), out_path)
                     .await?
