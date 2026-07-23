@@ -1090,9 +1090,10 @@ impl State {
                 // original step's drv path differs from the resolved one, so
                 // completing the resolved step wouldn't clear the dep).
                 for rdep in step_info.step.clone_rdeps() {
-                    if let Some(rdep) = rdep.step.upgrade() {
-                        rdep.remove_dep(&step_info.step);
-                        resolved_step.make_rdep(&rdep, drv::OutputNameChain::default());
+                    if let Some(dep_step) = rdep.step.upgrade() {
+                        dep_step.remove_dep(&step_info.step);
+                        // relation must survive the swap or pop_dynamic_rdeps never fires
+                        resolved_step.make_rdep(&dep_step, rdep.relation);
                     }
                 }
 
@@ -1766,7 +1767,7 @@ impl State {
     }
 
     #[tracing::instrument(skip(self), fields(%drv_path))]
-    async fn finish_uploaded_step(&self, drv_path: &StorePath) {
+    async fn finish_uploaded_step(self: &Arc<Self>, drv_path: &StorePath) {
         let Some(step) = self.steps.get(drv_path) else {
             // Step is gone (e.g. the upload was re-queued from disk after a
             // restart); the queue monitor revalidates it on the next run.
@@ -1775,7 +1776,23 @@ impl State {
         if step.get_finished() {
             return;
         }
-        complete_step(&step);
+        if step.has_dynamic_rdeps() {
+            // Like `succeed_step`, give dynamic rdeps steps for the
+            // derivations these outputs name before waking them.
+            step.set_finished(true);
+            match self.get_build_output_cached(drv_path).await {
+                Ok(output) => {
+                    self.finish_step_rdeps(&step, drv_path, &output, &step.get_direct_builds())
+                        .await;
+                }
+                Err(e) => {
+                    tracing::error!("Could not read outputs of {drv_path} for dynamic rdeps: {e}");
+                    step.make_rdeps_runnable();
+                }
+            }
+        } else {
+            complete_step(&step);
+        }
         if let Some(fod_checker) = &self.fod_checker {
             fod_checker.to_traverse(drv_path);
         }
