@@ -544,6 +544,17 @@ impl Step {
             .store(state.rdeps.len() as u64, Ordering::Relaxed);
     }
 
+    /// Whether some reverse dependency waits on a derivation this step's
+    /// outputs will name, i.e. [`pop_dynamic_rdeps`](Self::pop_dynamic_rdeps)
+    /// has work to do.
+    pub fn has_dynamic_rdeps(&self) -> bool {
+        self.state
+            .read()
+            .rdeps
+            .iter()
+            .any(|rdep| !rdep.relation.0.is_empty())
+    }
+
     pub fn clone_rdeps(&self) -> Vec<ReverseDep> {
         let state = self.state.read();
         state.rdeps.clone()
