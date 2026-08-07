@@ -336,6 +336,8 @@ pub struct TokenEntry {
     pub allowed_supported_features: Option<Vec<String>>,
     #[serde(default)]
     pub allowed_mandatory_features: Option<Vec<String>>,
+    #[serde(default)]
+    pub allow_build_injection: bool,
 }
 
 /// Prepared configuration of the application
@@ -493,6 +495,7 @@ fn load_token_list(
                 token: content.trim().to_owned(),
                 allowed_supported_features: None,
                 allowed_mandatory_features: None,
+                allow_build_injection: false,
             });
             if entry.token.trim().is_empty() {
                 return Err(ConfigError::EmptyTokenFile(p.clone()));
@@ -730,6 +733,12 @@ impl App {
         self.inner.load().ofborg
     }
 
+    #[must_use]
+    pub fn is_ofborg_jobset(&self, jobset_id: i32) -> bool {
+        self.get_ofborg_config()
+            .is_some_and(|c| c.jobset_id == jobset_id)
+    }
+
     /// Queues in use: ofborg only when it is configured.
     pub fn queue_types(&self) -> impl Iterator<Item = crate::state::QueueType> {
         let ofborg = self.get_ofborg_config().is_some();
@@ -831,6 +840,7 @@ mod tests {
                 token: "token-a".to_owned(),
                 allowed_supported_features: Some(vec!["kvm".to_owned()]),
                 allowed_mandatory_features: None,
+                allow_build_injection: false,
             }])
         );
     }

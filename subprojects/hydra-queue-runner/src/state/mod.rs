@@ -1,5 +1,6 @@
 mod atomic;
 mod build;
+pub mod build_events;
 mod cached_output;
 pub mod drv;
 mod fod_checker;
@@ -112,6 +113,7 @@ impl db::RetryableError for StateError {
 }
 
 pub use build::{Build, BuildOutput, BuildResultState, BuildTimings, Builds, RemoteBuild};
+pub use build_events::{BuildEvent, BuildEventKind, BuildEvents};
 use harmonia_store_derivation::derivation::Derivation;
 use harmonia_store_path::StorePath;
 use hydra_programs::Program as _;
@@ -411,6 +413,10 @@ pub struct State {
 
     /// `nix`, for copying outputs to the extra destinations.
     nix: hydra_programs::NixPath,
+
+    /// Build lifecycle events for ofborg jobsets, served by
+    /// `RunnerService::SubscribeBuildEvents`.
+    pub build_events: BuildEvents,
 }
 
 impl State {
@@ -529,6 +535,7 @@ impl State {
             real_store_dir: nix_config.real_store_dir(),
             nix_daemon_config: nix_config,
             nix,
+            build_events: BuildEvents::new(),
             config,
         }))
     }
@@ -842,6 +849,23 @@ pub enum ResolutionError {
 }
 
 impl State {
+    /// Publish a build event, if the build belongs to the ofborg jobset.
+    fn emit_build_event(&self, build: &Build, kind: BuildEventKind) {
+        if !self.config.is_ofborg_jobset(build.jobset_id) {
+            return;
+        }
+        self.build_events.emit(BuildEvent {
+            build_id: build.id,
+            jobset_id: build.jobset_id,
+            drv_path: self
+                .connector
+                .store_dir()
+                .display(&build.drv_path)
+                .to_string(),
+            kind,
+        });
+    }
+
     #[tracing::instrument(skip(self, constraint), err)]
     #[allow(clippy::too_many_lines)]
     async fn realise_drv_on_valid_machine(
@@ -1461,6 +1485,18 @@ impl State {
         }
         tx.notify_builds_added().await?;
         tx.commit().await?;
+
+        if self.config.is_ofborg_jobset(jobset_id) {
+            for (drv_path, build_id) in &build_ids {
+                self.build_events.emit(BuildEvent {
+                    build_id: *build_id,
+                    jobset_id,
+                    drv_path: drv_path.clone(),
+                    kind: BuildEventKind::Queued,
+                });
+            }
+        }
+
         Ok(build_ids)
     }
 
@@ -1912,7 +1948,8 @@ impl State {
         machine_id: uuid::Uuid,
         step_status: db::models::StepStatus,
     ) -> Result<(), db::Error> {
-        let build_id_and_step_nr = self.machines.get_machine_by_id(machine_id).and_then(|m| {
+        let machine = self.machines.get_machine_by_id(machine_id);
+        let build_id_and_step_nr = machine.as_ref().and_then(|m| {
             tracing::debug!(
                 "get job from machine by build_id: build_id={build_id} m={}",
                 m.id
@@ -1935,6 +1972,19 @@ impl State {
                 status: step_status,
             })
             .await?;
+
+        // This is the only place that knows which machine an ofborg build
+        // ended up on, which is the whole point of the event for ofborg.
+        if let Some(build) = self.builds.get_by_id(build_id) {
+            self.emit_build_event(
+                &build,
+                BuildEventKind::Running {
+                    machine: machine.map(|m| m.hostname.clone()).unwrap_or_default(),
+                    step_status,
+                },
+            );
+        }
+
         Ok(())
     }
 }
@@ -2201,6 +2251,16 @@ impl State {
             tx.commit().await?;
         }
 
+        for b in &direct {
+            self.emit_build_event(
+                b,
+                BuildEventKind::Finished {
+                    status: BuildStatus::Success,
+                    machine: Some(item.machine.hostname.clone()),
+                },
+            );
+        }
+
         // Process dynamic rdeps first, as we must add new step dependencies for dynamically
         // generated derivations
         {
@@ -2461,8 +2521,10 @@ impl State {
             // Create failed build steps for every build that depends on this, except when this
             // step is cached and is the top-level of that build (since then it's redundant with
             // the build's isCachedBuild field).
-            let marked_failed = crate::utils::with_serialization_retry("fail_step", || async {
-                let mut marked_failed = 0usize;
+            // Returned only once the transaction committed, so ofborg is never
+            // told about a failure the database rolled back.
+            let failed = crate::utils::with_serialization_retry("fail_step", || async {
+                let mut failed = Vec::new();
                 let mut db = self.db.get().await?;
                 let mut tx = db.begin_transaction().await?;
                 for b in &indirect {
@@ -2504,21 +2566,22 @@ impl State {
                     tracing::info!("marking build {} as failed", b.id);
                     let start_time = job.result.get_start_time_as_i64();
                     let stop_time = job.result.get_stop_time_as_i64();
+                    let build_status = if &b.drv_path != step.get_drv_path()
+                        && job.result.step_status == BuildStatus::Failed
+                    {
+                        BuildStatus::DepFailed
+                    } else {
+                        job.result.step_status
+                    };
                     tx.update_build_after_failure(
                         b.id,
-                        if &b.drv_path != step.get_drv_path()
-                            && job.result.step_status == BuildStatus::Failed
-                        {
-                            BuildStatus::DepFailed
-                        } else {
-                            job.result.step_status
-                        },
+                        build_status,
                         start_time,
                         stop_time,
                         job.result.step_status == BuildStatus::CachedFailure,
                     )
                     .await?;
-                    marked_failed += 1;
+                    failed.push((b.clone(), build_status));
                 }
 
                 // Remember failed paths in the database so that they won't be built again.
@@ -2532,11 +2595,18 @@ impl State {
                 }
 
                 tx.commit().await?;
-                Ok(marked_failed)
+                Ok(failed)
             })
             .await?;
-            for _ in 0..marked_failed {
+            for (b, status) in failed {
                 self.metrics.nr_builds_done.inc();
+                self.emit_build_event(
+                    &b,
+                    BuildEventKind::Finished {
+                        status,
+                        machine: machine.as_ref().map(|m| m.hostname.clone()),
+                    },
+                );
             }
 
             step_finished = true;
@@ -2598,6 +2668,11 @@ impl State {
         if build.get_finished_in_db() {
             return Ok(());
         }
+        let build_status = if step.get_drv_path() == &build.drv_path {
+            BuildStatus::Failed
+        } else {
+            BuildStatus::DepFailed
+        };
 
         // if !build.finished_in_db
         crate::utils::with_serialization_retry("handle_previous_failure", || async {
@@ -2648,15 +2723,8 @@ impl State {
                 step.get_output_paths().unwrap_or_default(),
             )
             .await?;
-            tx.update_build_after_previous_failure(
-                build.id,
-                if step.get_drv_path() == &build.drv_path {
-                    BuildStatus::Failed
-                } else {
-                    BuildStatus::DepFailed
-                },
-            )
-            .await?;
+            tx.update_build_after_previous_failure(build.id, build_status)
+                .await?;
 
             let _ = tx.notify_build_finished(build.id, &[]).await;
             Ok(tx.commit().await?)
@@ -2665,6 +2733,16 @@ impl State {
 
         build.set_finished_in_db(true);
         self.metrics.nr_builds_done.inc();
+
+        // No builder ran: this is a failure remembered from an earlier build.
+        self.emit_build_event(
+            &build,
+            BuildEventKind::Finished {
+                status: build_status,
+                machine: None,
+            },
+        );
+
         Ok(())
     }
 
@@ -2863,10 +2941,7 @@ impl State {
             }
         }
 
-        let is_ofborg = self
-            .config
-            .get_ofborg_config()
-            .is_some_and(|c| c.jobset_id == build.jobset_id);
+        let is_ofborg = self.config.is_ofborg_jobset(build.jobset_id);
         let (step, is_new) = self.steps.create(
             &drv_path,
             referring_build.as_ref(),
@@ -3543,6 +3618,15 @@ impl State {
             self.metrics.nr_builds_done.inc();
         }
         build.set_finished_in_db(true);
+
+        // Satisfied from the cache, so no builder was involved.
+        self.emit_build_event(
+            &build,
+            BuildEventKind::Finished {
+                status: BuildStatus::Success,
+                machine: None,
+            },
+        );
 
         Ok(())
     }
