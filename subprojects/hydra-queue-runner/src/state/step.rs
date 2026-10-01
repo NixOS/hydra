@@ -420,9 +420,7 @@ impl Step {
             let mut runnable = false;
             {
                 let mut rdep_state = rdep.state.write();
-                rdep_state
-                    .deps
-                    .retain(|s| s.get_drv_path() != self.get_drv_path());
+                rdep_state.deps.remove(self);
                 rdep.atomic_state
                     .deps_len
                     .store(rdep_state.deps.len() as u64, Ordering::Relaxed);
