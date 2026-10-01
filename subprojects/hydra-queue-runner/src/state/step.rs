@@ -118,7 +118,7 @@ pub(super) type PendingRunnable = Arc<parking_lot::Mutex<Vec<Weak<Step>>>>;
 /// full derivation is re-read from the store when the step is realised.
 #[derive(Debug)]
 pub(crate) struct StepDrvInfo {
-    system: String,
+    pub(crate) system: String,
     output_paths: BTreeMap<OutputName, Option<StorePath>>,
     pub(crate) required_features: Vec<String>,
     has_ca_floating: bool,

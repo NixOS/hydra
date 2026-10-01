@@ -151,6 +151,9 @@ use crate::utils::finish_build_step;
 
 pub type System = String;
 const MAX_CONCURRENT_BUILD_INJECTION: usize = 50;
+/// Minimum time between two [`State::abort_unsupported`] scans. Also bounds
+/// how precisely `max_unsupported_time` is enforced.
+const UNSUPPORTED_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 /// Cap on pooled daemon connections. Each connection forks a daemon worker.
 const MAX_DAEMON_READ_CONNS: usize = 16;
 const BUILD_STEP_LOCK_SHARDS: usize = 1024;
@@ -395,6 +398,7 @@ pub struct State {
 
     pub metrics: metrics::PromMetrics,
     pub notify_dispatch: tokio::sync::Notify,
+    last_unsupported_check: parking_lot::Mutex<Option<Instant>>,
     pub uploader: Arc<uploader::Uploader>,
     /// Receiver for upload completions of steps gated on
     /// [`OutputAvailability::PendingUpload`]; consumed by
@@ -518,6 +522,7 @@ impl State {
             ingest_prefetch_sem,
             metrics: metrics::PromMetrics::new()?,
             notify_dispatch: tokio::sync::Notify::new(),
+            last_unsupported_check: parking_lot::Mutex::new(None),
             uploader: Arc::new(
                 uploader::Uploader::new(
                     config.get_hydra_data_dir().join("uploader_state.json"),
@@ -3614,15 +3619,31 @@ impl State {
     }
 
     async fn abort_unsupported(&self) {
-        let runnable = self.steps.clone_runnable();
+        {
+            let mut last = self.last_unsupported_check.lock();
+            if last.is_some_and(|l| l.elapsed() < UNSUPPORTED_CHECK_INTERVAL) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
         let now = jiff::Timestamp::now();
+        let runnable = self.steps.clone_runnable();
+        // Keeps the drv infos alive for the borrowed cache keys below.
+        let infos: Vec<_> = runnable.iter().map(|s| s.drv_info()).collect();
 
         let mut aborted = HashSet::new();
         let mut count = 0;
+        // Most steps share a handful of (system, features) combinations.
+        let mut supported_cache = HashMap::<Option<(&str, &[String])>, bool>::new();
 
         let max_unsupported_time = self.config.get_max_unsupported_time();
-        for step in &runnable {
-            let supported = self.machines.support_step(step);
+        for (step, info) in runnable.iter().zip(&infos) {
+            let key = info
+                .as_deref()
+                .map(|i| (i.system.as_str(), i.required_features.as_slice()));
+            let supported = *supported_cache
+                .entry(key)
+                .or_insert_with(|| self.machines.support_step(step));
             if supported {
                 step.set_last_supported_now();
                 continue;
@@ -3670,7 +3691,7 @@ impl State {
             }
         }
 
-        {
+        if !aborted.is_empty() {
             for step in &aborted {
                 self.queues.remove_job_by_path(step.get_drv_path()).await;
             }
