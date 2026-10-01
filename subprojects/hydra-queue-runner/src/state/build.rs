@@ -454,7 +454,7 @@ impl BuildOutput {
             .iter()
             .filter_map(|(name, path)| Some((name.clone(), path.as_ref()?.clone())))
             .collect();
-        // Reuse one daemon connection across both query loops below.
+        // Reuse one daemon connection across all queries below.
         let mut conn = store.connect().await?;
         let mut pathinfos = BTreeMap::new();
         for path in resolved.values() {
@@ -478,16 +478,22 @@ impl BuildOutput {
         }
 
         let mut outputs_map = BTreeMap::new();
-        let mut closure_size = 0;
         let mut nar_size = 0;
 
         for (name, path) in resolved {
             if let Some(info) = pathinfos.get(&path) {
-                closure_size += daemon_client_utils::compute_closure_size(&mut conn, &path).await;
                 nar_size += info.nar_size;
                 outputs_map.insert(name, path);
             }
         }
+
+        // Walk the union once so paths shared between outputs count once.
+        let closure_size = daemon_client_utils::query_closure_infos(
+            &mut conn,
+            outputs_map.values().cloned().collect(),
+        )
+        .await
+        .map_or(0, |infos| infos.iter().map(|i| i.info.nar_size).sum());
 
         Ok(Self {
             failed: merged.failed,
