@@ -216,4 +216,23 @@ mod tests {
         }
         assert!(dependent_ids.iter().all(|id| received.contains(id)));
     }
+
+    #[tokio::test]
+    async fn notify_cached_builds_queued_sends_one_per_build() {
+        let (_pg, pool) = test_utils::TestPg::new().await;
+
+        let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+            .await
+            .unwrap();
+        listener.listen("cached_build_queued").await.unwrap();
+
+        let mut conn = Connection::new(pool.acquire().await.unwrap());
+        let mut tx = conn.begin_transaction().await.unwrap();
+        tx.notify_cached_builds_queued(7, &[1, 2]).await.unwrap();
+        tx.commit().await.unwrap();
+
+        for expected in ["7\t1", "7\t2"] {
+            assert_eq!(listener.recv().await.unwrap().payload(), expected);
+        }
+    }
 }
