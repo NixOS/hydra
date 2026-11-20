@@ -253,59 +253,58 @@ pub(crate) async fn get_eval_jobs(
 
 /// Point the jobset's `iscurrent` flags at this evaluation.
 ///
-/// In batches, outside the evaluation transaction: on a jobset with
-/// 100k builds this touches every row, and holding those locks for the
-/// evaluation's duration deadlocks against the queue runner finishing
-/// builds.
+/// Finds the rows to change once, then updates them in batches to keep each
+/// statement's locks short. A row that changed in between is skipped.
 pub(crate) async fn mark_current(
     conn: &mut db::Connection,
     jobset_id: i32,
     eval: i32,
-    batch: i32,
+    batch: usize,
 ) -> Result<(), sqlx::Error> {
-    // Loop until a batch changes nothing, which is when every row is in
-    // the state this evaluation says it should be.
-    loop {
-        let n = sqlx::query!(
-            r#"
-            UPDATE builds SET iscurrent = 1 WHERE id IN (
-              SELECT b.id FROM builds b
-              JOIN jobsetevalmembers m ON m.build = b.id
-              WHERE m.eval = $1 AND b.iscurrent = 0
-              ORDER BY b.id LIMIT $2)"#,
-            eval,
-            i64::from(batch),
+    let to_set = sqlx::query_scalar!(
+        r#"
+        SELECT b.id FROM builds b
+        JOIN jobsetevalmembers m ON m.build = b.id
+        WHERE m.eval = $1 AND b.iscurrent = 0
+        ORDER BY b.id"#,
+        eval,
+    )
+    .fetch_all(conn.raw())
+    .await?;
+    set_current(conn, &to_set, 1, batch).await?;
+
+    let to_clear = sqlx::query_scalar!(
+        r#"
+        SELECT b.id FROM builds b
+        WHERE b.jobset_id = $1 AND b.iscurrent = 1
+          AND NOT EXISTS (
+            SELECT 1 FROM jobsetevalmembers m
+            WHERE m.eval = $2 AND m.build = b.id)
+        ORDER BY b.id"#,
+        jobset_id,
+        eval,
+    )
+    .fetch_all(conn.raw())
+    .await?;
+    set_current(conn, &to_clear, 0, batch).await
+}
+
+/// Set `iscurrent` on these builds, a batch per statement.
+async fn set_current(
+    conn: &mut db::Connection,
+    ids: &[i32],
+    value: i32,
+    batch: usize,
+) -> Result<(), sqlx::Error> {
+    for chunk in ids.chunks(batch) {
+        sqlx::query!(
+            "UPDATE builds SET iscurrent = $1 WHERE id = ANY($2) AND iscurrent <> $1",
+            value,
+            chunk,
         )
         .execute(conn.raw())
-        .await?
-        .rows_affected();
-        if n == 0 {
-            break;
-        }
+        .await?;
     }
-
-    loop {
-        let n = sqlx::query!(
-            r#"
-            UPDATE builds SET iscurrent = 0 WHERE id IN (
-              SELECT b.id FROM builds b
-              WHERE b.jobset_id = $1 AND b.iscurrent = 1
-                AND NOT EXISTS (
-                  SELECT 1 FROM jobsetevalmembers m
-                  WHERE m.eval = $2 AND m.build = b.id)
-              ORDER BY b.id LIMIT $3)"#,
-            jobset_id,
-            eval,
-            i64::from(batch),
-        )
-        .execute(conn.raw())
-        .await?
-        .rows_affected();
-        if n == 0 {
-            break;
-        }
-    }
-
     Ok(())
 }
 
@@ -948,5 +947,34 @@ mod tests {
                 (3, "new3.drv".to_owned(), 0, None),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn mark_current_follows_the_evaluation() {
+        let (pg, pool) = test_utils::TestPg::new().await;
+        // Builds 1 and 2 are in evaluation 10, 2 and 3 are current, and 4 is
+        // another jobset's. Replica role skips the foreign keys.
+        sqlx::raw_sql(
+            "SET session_replication_role = 'replica';
+             INSERT INTO builds (id, finished, timestamp, jobset_id, job, drvpath, system, iscurrent)
+             VALUES (1, 0, 0, 1, 'a', 'a.drv', 'x86_64-linux', 0),
+                    (2, 0, 0, 1, 'b', 'b.drv', 'x86_64-linux', 1),
+                    (3, 0, 0, 1, 'c', 'c.drv', 'x86_64-linux', 1),
+                    (4, 0, 0, 2, 'd', 'd.drv', 'x86_64-linux', 1);
+             INSERT INTO jobsetevalmembers (eval, build, isnew) VALUES (10, 1, 1), (10, 2, 0);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let db = db::Database::new(&pg.url(), 1).await.unwrap();
+        let mut conn = db.get().await.unwrap();
+        super::mark_current(&mut conn, 1, 10, 1).await.unwrap();
+
+        let rows: Vec<(i32, i32)> = sqlx::query_as("SELECT id, iscurrent FROM builds ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, [(1, 1), (2, 1), (3, 0), (4, 1)]);
     }
 }
