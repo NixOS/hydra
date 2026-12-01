@@ -3600,10 +3600,7 @@ impl State {
             }
 
             count += 1;
-            if (now - step.get_last_supported())
-                .total(jiff::Unit::Second)
-                .unwrap_or_default()
-                < max_unsupported_time.as_secs_f64()
+            if (now - step.get_last_supported()).as_secs_f64() < max_unsupported_time.as_secs_f64()
             {
                 continue;
             }

@@ -217,13 +217,10 @@ impl RemoteBuild {
     }
 
     #[must_use]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[allow(clippy::cast_possible_truncation)]
     pub fn get_total_step_time_ms(&self) -> u64 {
         if let (Some(start_time), Some(stop_time)) = (self.start_time, self.stop_time) {
-            (stop_time - start_time)
-                .total(jiff::Unit::Millisecond)
-                .unwrap_or_default()
-                .abs() as u64
+            (stop_time - start_time).unsigned_abs().as_millis() as u64
         } else {
             0
         }

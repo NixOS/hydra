@@ -183,9 +183,7 @@ impl Machine {
         let time = jiff::Timestamp::now();
         Self {
             systems: item.systems.clone(),
-            uptime: (time - item.joined_at)
-                .total(jiff::Unit::Second)
-                .unwrap_or_default(),
+            uptime: (time - item.joined_at).as_secs_f64(),
             hostname: item.hostname.clone(),
             cpu_count: item.cpu_count,
             bogomips: item.bogomips,
