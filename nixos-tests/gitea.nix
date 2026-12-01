@@ -133,6 +133,7 @@ in
         settings = {
           service.DISABLE_REGISTRATION = true;
           server.HTTP_PORT = 3001;
+          server.ROOT_URL = "http://localhost:3001/";
         };
       };
       services.openssh.enable = true;
