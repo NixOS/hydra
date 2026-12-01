@@ -86,9 +86,7 @@ impl QueueRunnerStats {
         Self {
             status: "up",
             time,
-            uptime: (time - state.started_at)
-                .total(jiff::Unit::Second)
-                .unwrap_or_default(),
+            uptime: (time - state.started_at).as_secs_f64(),
             proc: Process::new(),
             supported_features: state.machines.get_supported_features(),
             build_count,

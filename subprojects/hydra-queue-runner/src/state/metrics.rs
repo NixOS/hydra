@@ -1158,12 +1158,8 @@ impl PromMetrics {
         let now = jiff::Timestamp::now();
 
         self.queue_runner_current_time_seconds.set(now.as_second());
-        #[allow(clippy::cast_possible_truncation)]
-        self.queue_runner_uptime_seconds.set(
-            (now - state.started_at)
-                .total(jiff::Unit::Second)
-                .unwrap_or_default() as i64,
-        );
+        self.queue_runner_uptime_seconds
+            .set((now - state.started_at).as_secs());
     }
 
     #[tracing::instrument(skip(self, state), err)]
