@@ -19,13 +19,17 @@ tracing-subscriber      = { workspace = true, features = [ "registry", "env-filt
 http  = { workspace = true, optional = true }
 tonic = { workspace = true, optional = true }
 
-opentelemetry                      = { workspace = true, optional = true }
-opentelemetry-http                 = { workspace = true, optional = true }
-opentelemetry-otlp                 = { workspace = true, optional = true, features = [ "grpc-tonic" ] }
-opentelemetry-resource-detectors   = { workspace = true, optional = true }
+opentelemetry = { workspace = true, optional = true }
+opentelemetry-http = { workspace = true, optional = true }
+opentelemetry-otlp = { workspace = true, optional = true, features = [
+    "grpc-tonic",
+    "tls-ring",
+    "tls-roots",
+] }
+opentelemetry-resource-detectors = { workspace = true, optional = true }
 opentelemetry-semantic-conventions = { workspace = true, optional = true }
-opentelemetry_sdk                  = { workspace = true, features = [ "rt-tokio" ], optional = true }
-tracing-opentelemetry              = { workspace = true, optional = true }
+opentelemetry_sdk = { workspace = true, features = [ "rt-tokio" ], optional = true }
+tracing-opentelemetry = { workspace = true, optional = true }
 
 [features]
 otel = [
