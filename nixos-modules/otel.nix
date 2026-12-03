@@ -35,7 +35,7 @@
                 "http/json"
               ]
             );
-            default = null;
+            default = "grpc";
           };
 
           headers = lib.mkOption {
