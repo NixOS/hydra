@@ -304,23 +304,50 @@ fn presence_cache_file(uri: &str) -> String {
     format!("narinfo-presence-{digest}.db")
 }
 
+/// Build the S3 client for `uri`, with its presence cache in `presence_cache_dir`.
+async fn new_s3_client(
+    cfg: binary_cache::S3CacheConfig,
+    uri: &str,
+    presence_cache_dir: &std::path::Path,
+    presence_cache_ttl: std::time::Duration,
+) -> Result<binary_cache::S3BinaryCacheClient, StateError> {
+    let cfg = cfg.with_presence_cache(
+        presence_cache_dir.join(presence_cache_file(uri)),
+        presence_cache_ttl,
+    );
+    Ok(binary_cache::S3BinaryCacheClient::new(cfg).await?)
+}
+
+/// Build the configured remote stores; non-S3 URIs go through `nix copy`.
+async fn new_remote_stores(
+    uris: &[String],
+    presence_cache_dir: &std::path::Path,
+    presence_cache_ttl: std::time::Duration,
+) -> Result<Vec<RemoteStoreBackend>, StateError> {
+    let mut stores = Vec::with_capacity(uris.len());
+    for uri in uris {
+        stores.push(match uri.parse::<binary_cache::S3CacheConfig>() {
+            Ok(cfg) => RemoteStoreBackend::S3(Box::new(
+                new_s3_client(cfg, uri, presence_cache_dir, presence_cache_ttl).await?,
+            )),
+            Err(_) => RemoteStoreBackend::NixCopy(uri.clone()),
+        });
+    }
+    Ok(stores)
+}
+
 /// Build the S3 client for the configured overflow store, if any.
 async fn new_overflow_store(
     overflow: Option<&crate::config::OverflowStore>,
     presence_cache_dir: &std::path::Path,
+    presence_cache_ttl: std::time::Duration,
 ) -> Result<Option<Arc<binary_cache::S3BinaryCacheClient>>, StateError> {
     let Some(overflow) = overflow else {
         return Ok(None);
     };
-    let cfg = overflow
-        .store
-        .parse::<binary_cache::S3CacheConfig>()?
-        .with_presence_cache(
-            Some(presence_cache_dir.join(presence_cache_file(&overflow.store))),
-            None,
-        );
+    let cfg = overflow.store.parse::<binary_cache::S3CacheConfig>()?;
     Ok(Some(Arc::new(
-        binary_cache::S3BinaryCacheClient::new(cfg).await?,
+        new_s3_client(cfg, &overflow.store, presence_cache_dir, presence_cache_ttl).await?,
     )))
 }
 
@@ -442,23 +469,19 @@ impl State {
         }
 
         let presence_cache_dir = config.get_hydra_data_dir().join("queue-runner");
-        let mut remote_stores = vec![];
-        for uri in config.get_remote_store_addrs() {
-            if let Ok(cfg) = uri.parse::<binary_cache::S3CacheConfig>() {
-                let cfg = cfg.with_presence_cache(
-                    Some(presence_cache_dir.join(presence_cache_file(&uri))),
-                    None,
-                );
-                remote_stores.push(RemoteStoreBackend::S3(Box::new(
-                    binary_cache::S3BinaryCacheClient::new(cfg).await?,
-                )));
-            } else {
-                remote_stores.push(RemoteStoreBackend::NixCopy(uri.clone()));
-            }
-        }
+        let remote_stores = new_remote_stores(
+            &config.get_remote_store_addrs(),
+            &presence_cache_dir,
+            config.get_presence_cache_ttl(),
+        )
+        .await?;
 
-        let overflow_store =
-            new_overflow_store(config.get_overflow_store().as_ref(), &presence_cache_dir).await?;
+        let overflow_store = new_overflow_store(
+            config.get_overflow_store().as_ref(),
+            &presence_cache_dir,
+            config.get_presence_cache_ttl(),
+        )
+        .await?;
 
         let fod_checker = if config.get_enable_fod_checker() {
             Some(Arc::new(FodChecker::new(connector.clone(), None)))
@@ -522,22 +545,21 @@ impl State {
         let curr_remote_stores = self.config.get_remote_store_addrs();
         let curr_enable_fod_checker = self.config.get_enable_fod_checker();
         let presence_cache_dir = self.config.get_hydra_data_dir().join("queue-runner");
-        let mut new_remote_stores = vec![];
-        if curr_remote_stores != new_config.remote_store_addr {
-            for uri in &new_config.remote_store_addr {
-                if let Ok(cfg) = uri.parse::<binary_cache::S3CacheConfig>() {
-                    let cfg = cfg.with_presence_cache(
-                        Some(presence_cache_dir.join(presence_cache_file(uri))),
-                        None,
-                    );
-                    new_remote_stores.push(RemoteStoreBackend::S3(Box::new(
-                        binary_cache::S3BinaryCacheClient::new(cfg).await?,
-                    )));
-                } else {
-                    new_remote_stores.push(RemoteStoreBackend::NixCopy(uri.clone()));
-                }
-            }
-        }
+        // Store clients get the presence cache TTL when built, so a TTL change rebuilds them.
+        let ttl_changed = self.config.get_presence_cache_ttl() != new_config.presence_cache_ttl;
+        let rebuilt_remote_stores =
+            if ttl_changed || curr_remote_stores != new_config.remote_store_addr {
+                Some(
+                    new_remote_stores(
+                        &new_config.remote_store_addr,
+                        &presence_cache_dir,
+                        new_config.presence_cache_ttl,
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
 
         if curr_db_url.expose_secret() != new_config.db_url.expose_secret() {
             self.db
@@ -549,13 +571,17 @@ impl State {
         if curr_step_sort_fn != new_config.step_sort_fn {
             self.queues.sort_queues(new_config.step_sort_fn).await;
         }
-        if curr_remote_stores != new_config.remote_store_addr {
-            *self.remote_stores.write() = new_remote_stores;
+        if let Some(stores) = rebuilt_remote_stores {
+            *self.remote_stores.write() = stores;
         }
 
-        if self.config.get_overflow_store() != new_config.overflow_store {
-            let overflow_store =
-                new_overflow_store(new_config.overflow_store.as_ref(), &presence_cache_dir).await?;
+        if ttl_changed || self.config.get_overflow_store() != new_config.overflow_store {
+            let overflow_store = new_overflow_store(
+                new_config.overflow_store.as_ref(),
+                &presence_cache_dir,
+                new_config.presence_cache_ttl,
+            )
+            .await?;
             *self.overflow_store.write() = overflow_store;
         }
 
