@@ -32,9 +32,10 @@ pub struct Build {
     finished_in_db: AtomicBool,
 }
 
+// Compare by ID so builds of the same derivation stay distinct.
 impl PartialEq for Build {
     fn eq(&self, other: &Self) -> bool {
-        self.drv_path == other.drv_path
+        self.id == other.id
     }
 }
 
@@ -42,9 +43,7 @@ impl Eq for Build {}
 
 impl Hash for Build {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        // ensure that drv_path is never mutable
-        // as we set Build as ignore-interior-mutability
-        Hash::hash(&self.drv_path, state);
+        self.id.hash(state);
     }
 }
 
@@ -603,16 +602,31 @@ impl Builds {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::state::step::Steps;
+
+    fn drv(name: &str) -> StorePath {
+        StorePath::from_base_path(&format!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-{name}.drv")).unwrap()
+    }
+
+    #[test]
+    fn builds_of_same_drv_are_distinct_dependents() {
+        let steps = Steps::new();
+        let (step, _) = steps.create(&drv("a"), None, None);
+        let first = Build::new_debug(&drv("a"));
+        let second = Arc::new(Build {
+            id: 1,
+            ..Arc::into_inner(Build::new_debug(&drv("a"))).unwrap()
+        });
+        step.add_referring_data(Some(&first), None);
+        step.add_referring_data(Some(&second), None);
+
+        let mut builds = HashSet::new();
+        step.get_dependents(&mut builds, &mut HashSet::new());
+        assert_eq!(builds.len(), 2);
+    }
 
     #[test]
     fn propagate_priorities_visits_shared_diamond_dep() {
-        use crate::state::step::Steps;
-
-        fn drv(name: &str) -> StorePath {
-            StorePath::from_base_path(&format!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-{name}.drv"))
-                .unwrap()
-        }
-
         // Diamond: bottom is reachable from two parents, so the walk hits it
         // twice and must still apply the priority.
         let steps = Steps::new();
