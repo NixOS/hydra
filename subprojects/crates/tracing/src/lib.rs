@@ -27,7 +27,6 @@ pub enum TracingInitError {
 #[cfg(feature = "otel")]
 fn resource() -> opentelemetry_sdk::Resource {
     opentelemetry_sdk::Resource::builder()
-        .with_service_name(env!("CARGO_PKG_NAME"))
         .with_schema_url(
             [opentelemetry::KeyValue::new(
                 opentelemetry_semantic_conventions::attribute::SERVICE_VERSION,
