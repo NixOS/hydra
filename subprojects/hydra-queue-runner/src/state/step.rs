@@ -384,6 +384,23 @@ impl Step {
         });
     }
 
+    /// Like [`Self::get_dependents`], but stops at the first unfinished build.
+    pub fn has_unfinished_dependent(self: &Arc<Self>) -> bool {
+        self.walk_dependents(&mut HashSet::new(), |state| {
+            if state
+                .builds
+                .iter()
+                .filter_map(Weak::upgrade)
+                .any(|b| !b.get_finished_in_db())
+            {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_break()
+    }
+
     /// Calls `f` on this step and its transitive rdeps, skipping steps in
     /// `visited`. Iterative since rdep chains can be deep.
     fn walk_dependents<B>(
@@ -1010,6 +1027,10 @@ mod tests {
         assert_eq!(visited.len(), 4);
         assert_eq!(builds.len(), 1, "finished builds are skipped");
         assert!(builds.iter().all(|x| Arc::ptr_eq(x, &build_d)));
+
+        assert!(a.has_unfinished_dependent());
+        build_d.set_finished_in_db(true);
+        assert!(!a.has_unfinished_dependent());
     }
 
     #[test]
