@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::hash::Hash;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -363,35 +364,49 @@ impl Step {
         self.drv_info.load_full()
     }
 
+    /// Collects unfinished builds that transitively depend on this step,
+    /// and the steps visited.
     #[tracing::instrument(skip(self, builds, steps))]
     pub fn get_dependents(
         self: &Arc<Self>,
         builds: &mut HashSet<Arc<Build>>,
-        steps: &mut HashSet<Arc<Self>>,
+        steps: &mut HashSet<ByPtr>,
     ) {
-        if steps.contains(self) {
-            return;
+        let _ = self.walk_dependents::<()>(steps, |state| {
+            builds.extend(
+                state
+                    .builds
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .filter(|b| !b.get_finished_in_db()),
+            );
+            ControlFlow::Continue(())
+        });
+    }
+
+    /// Calls `f` on this step and its transitive rdeps, skipping steps in
+    /// `visited`. Iterative since rdep chains can be deep.
+    fn walk_dependents<B>(
+        self: &Arc<Self>,
+        visited: &mut HashSet<ByPtr>,
+        mut f: impl FnMut(&StepState) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        if !visited.insert(ByPtr(self.clone())) {
+            return ControlFlow::Continue(());
         }
-        steps.insert(self.clone());
-
-        let rdeps = {
-            let state = self.state.read();
-            for b in &state.builds {
-                let Some(b) = b.upgrade() else { continue };
-
-                if !b.get_finished_in_db() {
-                    builds.insert(b);
+        let mut stack = vec![self.clone()];
+        while let Some(step) = stack.pop() {
+            let state = step.state.read();
+            f(&state)?;
+            for rdep in &state.rdeps {
+                if let Some(rdep) = rdep.step.upgrade()
+                    && visited.insert(ByPtr(rdep.clone()))
+                {
+                    stack.push(rdep);
                 }
             }
-            state.rdeps.clone()
-        };
-
-        for rdep in rdeps {
-            let Some(rdep) = rdep.step.upgrade() else {
-                continue;
-            };
-            rdep.get_dependents(builds, steps);
         }
+        ControlFlow::Continue(())
     }
 
     pub fn get_deps_size(&self) -> u64 {
@@ -970,6 +985,31 @@ mod tests {
         c.set_finished(true);
         steps.compute_critical_paths();
         assert_eq!(cp(&a), 2);
+    }
+
+    #[test]
+    fn get_dependents_walks_reverse_closure() {
+        use crate::state::build::Build;
+
+        // a is shared by b and c, both feeding d (a diamond).
+        let steps = Steps::new();
+        let (d, _) = steps.create(&drv("d"), None, None);
+        let (b, _) = steps.create(&drv("b"), None, Some((&d, OutputNameChain::default())));
+        let (c, _) = steps.create(&drv("c"), None, Some((&d, OutputNameChain::default())));
+        let (a, _) = steps.create(&drv("a"), None, Some((&b, OutputNameChain::default())));
+        let _ = steps.create(&drv("a"), None, Some((&c, OutputNameChain::default())));
+        let build_d = Build::new_debug(&drv("d"));
+        d.add_referring_data(Some(&build_d), None);
+        let build_b = Build::new_debug(&drv("b"));
+        b.add_referring_data(Some(&build_b), None);
+        build_b.set_finished_in_db(true);
+
+        let mut builds = HashSet::new();
+        let mut visited = HashSet::new();
+        a.get_dependents(&mut builds, &mut visited);
+        assert_eq!(visited.len(), 4);
+        assert_eq!(builds.len(), 1, "finished builds are skipped");
+        assert!(builds.iter().all(|x| Arc::ptr_eq(x, &build_d)));
     }
 
     #[test]

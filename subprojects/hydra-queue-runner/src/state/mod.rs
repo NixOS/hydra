@@ -2536,7 +2536,7 @@ impl State {
         // steps from ‘steps’. As for the success case, we can
         // be certain no new referrers can be added.
         if indirect.is_empty() {
-            for s in steps {
+            for step::ByPtr(s) in steps {
                 let drv = s.get_drv_path();
                 tracing::debug!("finishing build step '{drv}'");
                 self.steps.remove(drv);
