@@ -15,23 +15,26 @@ rust-version = "1.91.0"
 version      = "0.1.0"
 
 [workspace.lints.rust]
-future-incompatible           = { level = "deny", priority = -1 }
+future_incompatible           = { level = "deny", priority = -1 }
 missing_copy_implementations  = "deny"
 missing_debug_implementations = "deny"
-nonstandard-style             = { level = "deny", priority = -1 }
-rust-2018-idioms              = { level = "deny", priority = -1 }
+nonstandard_style             = { level = "deny", priority = -1 }
+rust_2018_idioms              = { level = "deny", priority = -1 }
 unreachable_pub               = "deny"
 unsafe_code                   = "forbid"
 unused_qualifications         = "deny"
 
+# assert_is_empty, unused_async_trait_impl: noisy in tests and mocks.
 [workspace.lints.clippy]
-all                = { level = "deny", priority = -1 }
-expect_used        = "deny"
-missing_errors_doc = "allow"
-needless_collect   = "deny"
-panic              = "deny"
-pedantic           = { level = "deny", priority = -1 }
-unwrap_used        = "deny"
+all                     = { level = "deny", priority = -1 }
+assert_is_empty         = "allow"
+expect_used             = "deny"
+missing_errors_doc      = "allow"
+needless_collect        = "deny"
+panic                   = "deny"
+pedantic                = { level = "deny", priority = -1 }
+unused_async_trait_impl = "allow"
+unwrap_used             = "deny"
 
 [workspace.dependencies]
 arc-swap = "1.7"

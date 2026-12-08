@@ -63,12 +63,25 @@ rec {
           }
           {
             otherSplices = otherSplicesFor "nixComponents";
-            f = import (nix-src + "/packaging/components.nix") {
-              officialRelease = true;
-              inherit lib pkgs;
-              src = nix-src;
-              maintainers = [ ];
-            };
+            f =
+              scope:
+              let
+                super = import (nix-src + "/packaging/components.nix") {
+                  officialRelease = true;
+                  inherit lib pkgs;
+                  src = nix-src;
+                  maintainers = [ ];
+                } scope;
+              in
+              super
+              // {
+                # libstore has a `build/` source dir, which the default meson
+                # build dir `build` collides with since meson 1.12 (nixpkgs
+                # 26.11). nixpkgs' own nix-store sets the same.
+                #
+                # FIXME avoid messing up in Nix itself instead.
+                nix-store = super.nix-store.overrideAttrs { mesonBuildDir = "meson-build-dir"; };
+              };
           };
 
       # Also on Nix's dependencies, so things that link Nix agree on
