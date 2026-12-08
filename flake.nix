@@ -1,7 +1,7 @@
 {
   description = "A Nix-based continuous build system";
 
-  inputs.nixpkgs.url = "https://channels.nixos.org/nixos-26.05/nixexprs.tar.xz";
+  inputs.nixpkgs.url = "https://channels.nixos.org/nixos-26.11/nixexprs.tar.xz";
 
   inputs.nix = {
     url = "github:NixOS/nix/2.35-maintenance";
@@ -44,7 +44,6 @@
       ];
       forEachLinuxSystem = nixpkgs.lib.genAttrs linuxSystems;
       darwinSystems = [
-        "x86_64-darwin"
         "aarch64-darwin"
       ];
       forEachSystem = nixpkgs.lib.genAttrs (linuxSystems ++ darwinSystems);

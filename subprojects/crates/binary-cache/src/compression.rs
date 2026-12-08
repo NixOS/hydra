@@ -68,7 +68,6 @@ impl Compression {
         }
     }
 
-    #[must_use]
     pub fn get_compression_fn<C: tokio::io::AsyncBufRead + Unpin + Send + 'static>(
         self,
         level: Level,
@@ -95,7 +94,6 @@ impl Compression {
 
     /// Wrap a compressed byte stream in the matching decoder, yielding the
     /// plaintext NAR bytes. Used when reading NARs back out of the cache.
-    #[must_use]
     pub fn get_decompression_fn<C: tokio::io::AsyncBufRead + Unpin + Send + 'static>(
         self,
     ) -> DecompressorFn<C> {
