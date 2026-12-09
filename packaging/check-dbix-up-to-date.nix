@@ -9,6 +9,9 @@
 stdenv.mkDerivation {
   name = "check-dbix-up-to-date";
 
+  strictDeps = true;
+  __structuredAttrs = true;
+
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [

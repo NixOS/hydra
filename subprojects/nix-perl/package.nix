@@ -73,6 +73,7 @@ perl.pkgs.toPerlModule (
     ];
 
     strictDeps = true;
+    __structuredAttrs = true;
 
     meta = {
       platforms = lib.platforms.unix;

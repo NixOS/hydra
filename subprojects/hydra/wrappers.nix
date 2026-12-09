@@ -69,6 +69,7 @@ let
       dontUnpack = true;
 
       strictDeps = true;
+      __structuredAttrs = true;
 
       nativeBuildInputs = [ makeWrapper ];
 

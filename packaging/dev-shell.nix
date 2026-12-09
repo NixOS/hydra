@@ -101,7 +101,7 @@ hydra-perl.overrideAttrs (
 
     nativeBuildInputs = collectInputs "nativeBuildInputs" ++ [
       pkgs.foreman
-      hydra-tests.KANIDM_ROOT
+      hydra-tests.env.KANIDM_ROOT
       pkgs.cargo-nextest
       pkgs.clippy
       pkgs.nixfmt
@@ -111,9 +111,12 @@ hydra-perl.overrideAttrs (
     ];
     buildInputs = collectInputs "buildInputs";
 
-    inherit (hydra-tests) OPENLDAP_ROOT;
-
-    HYDRA_TEST_PROGRAM_ENV = testProgramEnv;
+    # With structured attrs, only these are exported to the shell.
+    env = {
+      inherit (hydra-tests.env) OPENLDAP_ROOT;
+      HYDRA_TEST_PROGRAM_ENV = testProgramEnv;
+      RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
+    };
 
     # Better default for local development: build with debug info and
     # without optimizations. Foreman scripts also read this to pick the
@@ -124,11 +127,14 @@ hydra-perl.overrideAttrs (
     # from each component (transforming `-Dfoo=bar` to `-Dsubproject:foo=bar`)
     mesonFlags = [ ];
 
-    RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
-
-    shellHook = ''
+    shellHook =
+      # Foreman reads `mesonBuildType`, which structured attrs leave unexported.
+      ''
+        export mesonBuildType
+      ''
       # Create .version for nix-perl meson subproject
-      echo ${nix-perl.version} > subprojects/nix-perl/.version
-    '';
+      + ''
+        echo ${nix-perl.version} > subprojects/nix-perl/.version
+      '';
   }
 )

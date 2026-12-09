@@ -24,6 +24,7 @@ stdenv.mkDerivation (finalAttrs: {
   sourceRoot = "${finalAttrs.src.name}/subprojects/hydra-linters";
 
   strictDeps = true;
+  __structuredAttrs = true;
 
   nativeBuildInputs = [
     perl

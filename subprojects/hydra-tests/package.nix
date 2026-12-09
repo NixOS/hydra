@@ -107,6 +107,7 @@ stdenv.mkDerivation (finalAttrs: {
   dontBuild = true;
 
   strictDeps = true;
+  __structuredAttrs = true;
 
   nativeBuildInputs = [
     meson
@@ -155,10 +156,13 @@ stdenv.mkDerivation (finalAttrs: {
     TestWWWMechanizeCatalyst
   ]);
 
-  OPENLDAP_ROOT = openldap;
-  KANIDM_ROOT = kanidm_1_12;
-  # What each program the suite launches is given; see `HydraTestPrograms`.
-  HYDRA_TEST_PROGRAM_ENV = programEnv;
+  # With structured attrs, only these are exported to the tests.
+  env = {
+    OPENLDAP_ROOT = openldap;
+    KANIDM_ROOT = kanidm_1_12;
+    # What each program the suite launches is given; see `HydraTestPrograms`.
+    HYDRA_TEST_PROGRAM_ENV = programEnv;
+  };
 
   mesonBuildType = "release";
   mesonFlags = [

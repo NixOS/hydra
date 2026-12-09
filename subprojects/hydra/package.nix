@@ -134,6 +134,7 @@ stdenv.mkDerivation (finalAttrs: {
   outputs = [ "out" ];
 
   strictDeps = true;
+  __structuredAttrs = true;
 
   nativeBuildInputs = [
     meson
