@@ -12,6 +12,8 @@ let
   generated =
     runCommand "generate-dependency-diagram"
       {
+        strictDeps = true;
+        __structuredAttrs = true;
         nativeBuildInputs = [
           python3
           cargo
@@ -27,6 +29,8 @@ let
 in
 runCommand "check-dependency-diagram"
   {
+    strictDeps = true;
+    __structuredAttrs = true;
     nativeBuildInputs = [ diffutils ];
   }
   ''

@@ -52,6 +52,7 @@ let
     pname = "hydra-rust-workspace";
     version = "0.0.0";
     strictDeps = true;
+    __structuredAttrs = true;
 
     nativeBuildInputs = [
       pkg-config

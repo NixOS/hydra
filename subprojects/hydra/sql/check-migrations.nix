@@ -60,6 +60,9 @@ builtins.listToAttrs (
       value = stdenv.mkDerivation {
         name = "check-migration-${toString from}-to-${toString to}";
 
+        strictDeps = true;
+        __structuredAttrs = true;
+
         dontUnpack = true;
 
         nativeBuildInputs = [
