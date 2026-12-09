@@ -30,6 +30,7 @@ self': {
   hydra-perl = self'.callPackage ../subprojects/hydra/package.nix {
     inherit nixComponents rawSrc;
   };
+  hydra-static = self'.callPackage ../subprojects/hydra-static/package.nix { };
   inherit
     (self'.callPackage ../subprojects/hydra/wrappers.nix {
       inherit nixComponents;

@@ -4,6 +4,7 @@
   version,
 
   hydra-perl,
+  hydra-static,
   hydra,
   hydra-notify,
   hydra-evaluator-helpers,
@@ -167,6 +168,7 @@ stdenv.mkDerivation (finalAttrs: {
   mesonBuildType = "release";
   mesonFlags = [
     "-Dhydra_home=${hydra-perl}/libexec/hydra"
+    "-Dhydra_static_root=${hydra-static}/share/hydra"
   ];
 
   doCheck = true;

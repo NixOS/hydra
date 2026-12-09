@@ -3,3 +3,9 @@ option('hydra_home',
   value: '',
   description: 'Path to installed Hydra libexec directory (only needed for standalone builds)',
 )
+
+option('hydra_static_root',
+  type: 'string',
+  value: '',
+  description: 'Path to installed hydra-static share/hydra directory (only needed for standalone builds)',
+)
