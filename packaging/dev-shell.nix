@@ -2,6 +2,7 @@
   pkgs,
   nix-perl,
   hydra-perl,
+  hydra-static,
   hydra,
   hydra-notify,
   hydra-evaluator-helpers,
@@ -61,6 +62,7 @@ let
   components = [
     nix-perl
     hydra-perl
+    hydra-static
     hydra
     hydra-notify
     hydra-evaluator-helpers

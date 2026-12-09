@@ -18,5 +18,9 @@
     builder.wait_for_unit("hydra-queue-builder-dev.service")
     server.wait_for_open_port(3000)
     server.succeed("curl --fail http://localhost:3000/")
+    # Static files come from `hydra-static`, by way of `HYDRA_STATIC_ROOT`;
+    # check both a plain file and one unpacked from a vendored zip.
+    server.succeed("curl --fail http://localhost:3000/static/css/hydra.css")
+    server.succeed("curl --fail http://localhost:3000/static/bootstrap/css/bootstrap.min.css")
   '';
 }

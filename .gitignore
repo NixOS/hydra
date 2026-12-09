@@ -11,9 +11,9 @@
 .test_info.*
 
 # Downloaded frontend assets
-/subprojects/hydra/root/static/bootstrap
-/subprojects/hydra/root/static/fontawesome
-/subprojects/hydra/root/static/js/flot
+/subprojects/hydra-static/static/bootstrap
+/subprojects/hydra-static/static/fontawesome
+/subprojects/hydra-static/static/js/flot
 
 # Generated SQL files
 /subprojects/hydra/sql/hydra-postgresql.sql

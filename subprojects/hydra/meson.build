@@ -18,57 +18,6 @@ endforeach
 subdir('sql')
 subdir('ttf')
 
-# Static files for website
-
-hydra_libexecdir_static = hydra_libexecdir / 'root' / 'static'
-
-## Bootstrap
-
-bootstrap_name = 'bootstrap-4.3.1-dist'
-bootstrap = custom_target(
-  'extract-bootstrap',
-  input: 'root' / (bootstrap_name + '.zip'),
-  output: bootstrap_name,
-  command: ['unzip', '-u', '-d', '@OUTDIR@', '@INPUT@'],
-)
-custom_target(
-  'name-bootstrap',
-  input: bootstrap,
-  output: 'bootstrap',
-  command: ['cp', '-r', '@INPUT@' , '@OUTPUT@'],
-  install: true,
-  install_dir: hydra_libexecdir_static,
-)
-
-## Flot
-
-custom_target(
-  'extract-flot',
-  input: 'root' / 'flot-0.8.3.zip',
-  output: 'flot',
-  command: ['unzip', '-u', '-d', '@OUTDIR@', '@INPUT@'],
-  install: true,
-  install_dir: hydra_libexecdir_static / 'js',
-)
-
-## Fontawesome
-
-fontawesome_name = 'fontawesome-free-5.10.2-web'
-fontawesome = custom_target(
-  'extract-fontawesome',
-  input: 'root' / (fontawesome_name + '.zip'),
-  output: fontawesome_name,
-  command: ['unzip', '-u', '-d', '@OUTDIR@', '@INPUT@'],
-)
-custom_target(
-  'name-fontawesome',
-  input: fontawesome,
-  output: 'fontawesome',
-  command: ['cp', '-r', '@INPUT@' , '@OUTPUT@'],
-  install: true,
-  install_dir: hydra_libexecdir_static,
-)
-
 # Scripts
 #
 # The scripts can't run as installed: they need `PERL5LIB`, `HYDRA_HOME` and

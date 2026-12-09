@@ -13,6 +13,7 @@ HYDRA_QUEUE_RUNNER_GRPC_PORT=50051
 # Paths
 HYDRA_DATA=$(pwd)/.hydra-data
 HYDRA_HOME=$(pwd)/subprojects/hydra
+HYDRA_STATIC_ROOT=$(pwd)/subprojects/hydra-static
 HYDRA_PG_SOCKET_DIR=$HYDRA_DATA/postgres
 
 # Connection strings

@@ -9,6 +9,7 @@
   releaseVersion,
 
   hydra-perl,
+  hydra-static,
   perl,
   makeWrapper,
 
@@ -128,8 +129,11 @@ assert lib.assertMsg (
     pname = "hydra";
     description = "Hydra's web app and admin tools";
     scripts = hydraScripts;
-    # Shown in the web app's footer.
     extraWrapperArgs = [
+      "--set"
+      "HYDRA_STATIC_ROOT"
+      "${hydra-static}/share/hydra"
+      # Shown in the web app's footer.
       "--set"
       "HYDRA_RELEASE"
       releaseVersion

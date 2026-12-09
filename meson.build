@@ -12,6 +12,7 @@ project('hydra-dev-shell', 'cpp',
 )
 
 subproject('hydra')
+subproject('hydra-static')
 subproject('hydra-linters')
 subproject('hydra-manual')
 subproject('nix-perl')

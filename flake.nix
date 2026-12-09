@@ -132,6 +132,7 @@
           inherit (packageSets) hydraComponents;
           inherit (final.hydraComponents)
             hydra-perl
+            hydra-static
             hydra
             hydra-notify
             hydra-evaluator-helpers
@@ -240,6 +241,7 @@
             inherit (self.packages.${system})
               nix-perl
               hydra-perl
+              hydra-static
               hydra
               hydra-notify
               hydra-evaluator-helpers

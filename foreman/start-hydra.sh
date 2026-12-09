@@ -3,6 +3,7 @@
 . ./foreman/common.sh
 
 export HYDRA_HOME
+export HYDRA_STATIC_ROOT
 export HYDRA_DATA
 export HYDRA_DATABASE_URL
 
@@ -20,7 +21,7 @@ createdb -h "$HYDRA_PG_SOCKET_DIR" -p "$HYDRA_PG_PORT" hydra
 #     FATAL:  database "USERNAME" does not exist
 createdb -h "$HYDRA_PG_SOCKET_DIR" -p "$HYDRA_PG_PORT" "$(whoami)" || true
 
-ln -sf ../../../../build/subprojects/hydra/{bootstrap,fontawesome} subprojects/hydra/root/static
+ln -sf ../../../build/subprojects/hydra-static/{bootstrap,fontawesome} subprojects/hydra-static/static
 
 hydra-init
 hydra-create-user alice --password foobar --role admin
