@@ -1092,7 +1092,7 @@ impl State {
                 for rdep in step_info.step.clone_rdeps() {
                     if let Some(rdep) = rdep.step.upgrade() {
                         rdep.remove_dep(&step_info.step);
-                        resolved_step.make_rdep(&rdep);
+                        resolved_step.make_rdep(&rdep, drv::OutputNameChain::default());
                     }
                 }
 
