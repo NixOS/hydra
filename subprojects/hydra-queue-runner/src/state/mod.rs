@@ -2899,6 +2899,74 @@ impl State {
         tokio_util::task::AbortOnDropHandle::new(tokio::spawn(fut.in_current_span()))
     }
 
+    /// Create the step `step` waits on for its input `input_path`, reached
+    /// through the dynamic outputs `relation` names.
+    ///
+    /// For a dynamic input the step needs not `input_path`'s outputs but the
+    /// derivation they name. Normally `input_path` is still to be built, and
+    /// `finish_step_rdeps` creates that derivation's step once it is. If
+    /// `input_path` has already been built, though, nothing would ever do so:
+    /// its step is finished and the dependent would get no dep at all, become
+    /// runnable, and fail to resolve its inputs. So follow the recorded
+    /// outputs here, one level per iteration, until reaching a step that is
+    /// still to be built or the end of the chain.
+    #[allow(clippy::too_many_arguments)]
+    async fn create_input_step(
+        self: Arc<Self>,
+        build: Arc<Build>,
+        mut input_path: StorePath,
+        mut relation: drv::OutputNameChain,
+        step: Arc<Step>,
+        new_steps: Arc<parking_lot::RwLock<HashSet<Arc<Step>>>>,
+        new_runnable: Arc<parking_lot::RwLock<HashSet<Arc<Step>>>>,
+        ctx: Arc<InjectCtx>,
+    ) -> CreateStepResult {
+        loop {
+            // Each input gets its own task. Awaiting the recursion inline
+            // nests poll frames for every graph level on one worker's stack,
+            // which overflowed on deep graphs (#1907).
+            let result = self
+                .clone()
+                .spawn_create_step(
+                    build.clone(),
+                    input_path.clone(),
+                    None,
+                    Some((step.clone(), relation.clone())),
+                    new_steps.clone(),
+                    new_runnable.clone(),
+                    ctx.clone(),
+                )
+                .await
+                .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()));
+            let CreateStepResult::None = result else {
+                return result;
+            };
+            let Some(output_name) = relation.pop() else {
+                return result;
+            };
+            let next = match self.query_known_drv_outputs(&input_path).await {
+                Ok(outputs) => outputs.get(&output_name).cloned(),
+                Err(e) => {
+                    tracing::warn!("Could not query outputs of {input_path}: {e}");
+                    None
+                }
+            };
+            let Some(next) = next else {
+                tracing::error!(
+                    "{input_path} is built, but no output {output_name} is recorded for it; \
+                     {} will not wait for the derivation it names",
+                    step.get_drv_path(),
+                );
+                return CreateStepResult::None;
+            };
+            tracing::debug!(
+                "dynamic input {input_path}^{output_name} of {} is already built: {next}",
+                step.get_drv_path(),
+            );
+            input_path = next;
+        }
+    }
+
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     #[tracing::instrument(skip(
         self,
@@ -2962,23 +3030,15 @@ impl State {
             let mut stream = futures::StreamExt::map(
                 tokio_stream::iter(input_drvs),
                 |(input_path, relation)| {
-                    // Each input gets its own task. Awaiting the recursion
-                    // inline nests poll frames for every graph level on one
-                    // worker's stack, which overflowed on deep graphs (#1907).
-                    let child = self.clone().spawn_create_step(
+                    self.clone().create_input_step(
                         build.clone(),
                         input_path,
-                        None,
-                        Some((step.clone(), relation)),
+                        relation,
+                        step.clone(),
                         new_steps.clone(),
                         new_runnable.clone(),
                         ctx.clone(),
-                    );
-                    async move {
-                        child
-                            .await
-                            .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
-                    }
+                    )
                 },
             )
             .buffered(25);
