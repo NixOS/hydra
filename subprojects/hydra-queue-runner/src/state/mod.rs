@@ -1089,12 +1089,19 @@ impl State {
                 // instead, otherwise it will never become runnable (the
                 // original step's drv path differs from the resolved one, so
                 // completing the resolved step wouldn't clear the dep).
+                let mut late = Vec::new();
                 for rdep in step_info.step.clone_rdeps() {
                     if let Some(dep_step) = rdep.step.upgrade() {
                         dep_step.remove_dep(&step_info.step);
                         // relation must survive the swap or pop_dynamic_rdeps never fires
-                        resolved_step.make_rdep(&dep_step, rdep.relation);
+                        if !resolved_step.make_rdep(&dep_step, rdep.relation.clone()) {
+                            late.push((dep_step, rdep.relation));
+                        }
                     }
+                }
+                if !late.is_empty() {
+                    self.wake_late_rdeps(&resolved_step, &resolved_path, late)
+                        .await;
                 }
 
                 // Make the resolved step the new root of every build whose
@@ -2216,6 +2223,46 @@ impl State {
         step.make_rdeps_runnable();
 
         // always trigger dispatch, as we now might have a free machine again
+        self.trigger_dispatch();
+    }
+
+    /// Wake dependents that [`Step::make_rdep`] turned away because `step`
+    /// (built from `drv_path`) had already finished, so neither
+    /// `finish_step_rdeps` nor `make_rdeps_runnable` will see them.
+    async fn wake_late_rdeps(
+        self: &Arc<Self>,
+        step: &Arc<Step>,
+        drv_path: &StorePath,
+        late: Vec<(Arc<Step>, drv::OutputNameChain)>,
+    ) {
+        let output = if late.iter().any(|(_, relation)| !relation.0.is_empty()) {
+            self.get_build_output_cached(drv_path)
+                .await
+                .inspect_err(|e| {
+                    tracing::error!("Could not read outputs of {drv_path} for dynamic rdeps: {e}");
+                })
+                .ok()
+        } else {
+            None
+        };
+        for (dependent_step, mut relation) in late {
+            if let Some(output_name) = relation.pop()
+                && let Some(output) = &output
+            {
+                self.attach_dynamic_rdep(
+                    step,
+                    drv_path,
+                    output,
+                    &[],
+                    &dependent_step,
+                    &output_name,
+                    relation,
+                )
+                .await;
+            }
+            // As `make_rdeps_runnable` would have, had it seen this rdep.
+            dependent_step.make_runnable_if_ready();
+        }
         self.trigger_dispatch();
     }
 
