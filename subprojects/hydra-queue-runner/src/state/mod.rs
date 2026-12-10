@@ -2130,10 +2130,22 @@ impl State {
             tx.commit().await?;
         }
 
-        // Process dynamic rdeps first, as we must add new step dependencies for dynamically
-        // generated derivations
+        self.finish_step_rdeps(&item.step_info.step, drv_path, &output, &direct)
+            .await
+    }
+
+    /// Wake a finished step's reverse dependencies. Dynamic rdeps are
+    /// handled first so the generated derivations in `output` get steps
+    /// before `make_rdeps_runnable` runs.
+    async fn finish_step_rdeps(
+        self: &Arc<Self>,
+        step: &Arc<Step>,
+        drv_path: &StorePath,
+        output: &BuildOutput,
+        direct: &[Arc<Build>],
+    ) -> Result<(), StateError> {
         {
-            for (dep_step, output_name, relation) in item.step_info.step.pop_dynamic_rdeps() {
+            for (dep_step, output_name, relation) in step.pop_dynamic_rdeps() {
                 let Some(dependent_step) = dep_step.upgrade() else {
                     continue;
                 };
@@ -2153,9 +2165,7 @@ impl State {
                 } else {
                     let mut dependents = HashSet::new();
                     let mut visited_steps = HashSet::new();
-                    item.step_info
-                        .step
-                        .get_dependents(&mut dependents, &mut visited_steps);
+                    step.get_dependents(&mut dependents, &mut visited_steps);
                     let Some(b) = dependents.into_iter().next() else {
                         tracing::warn!("Finished step does not have associated build");
                         continue;
@@ -2202,7 +2212,7 @@ impl State {
                 dependent_step.add_dep_if_unfinished(new_step);
             }
         }
-        item.step_info.step.make_rdeps_runnable();
+        step.make_rdeps_runnable();
 
         // always trigger dispatch, as we now might have a free machine again
         self.trigger_dispatch();
