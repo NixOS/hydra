@@ -800,6 +800,9 @@ pub enum ResolutionError {
     #[error("could not create resolved build step")]
     ResolvedStepCreationFailed,
 
+    #[error("no recorded output path for {drv}^{name}")]
+    MissingRecordedOutput { drv: StorePath, name: String },
+
     #[error("output path mismatch for output `{name}` of {drv}: expected {expected}, got {actual}")]
     OutputPathMismatch {
         name: String,
@@ -1024,7 +1027,7 @@ impl State {
                 let resolved_step = match self
                     .create_step(
                         build.clone(),
-                        resolved_path,
+                        resolved_path.clone(),
                         referring_build,
                         None,
                         Arc::new(parking_lot::RwLock::new(HashSet::new())),
@@ -1034,9 +1037,28 @@ impl State {
                     .await
                 {
                     CreateStepResult::None => {
-                        return Err(StateError::from(
-                            ResolutionError::ResolvedStepCreationFailed,
-                        ));
+                        // The resolved derivation is already built, so no new
+                        // step will run. Finish the owning builds as cached and
+                        // wake dependents with the resolved outputs.
+                        let (direct, output) = match self
+                            .finish_direct_builds_cached(&step_info.step, &resolved_path)
+                            .await
+                        {
+                            Ok(finished) => finished,
+                            Err(e) => {
+                                // Nothing was recorded for the builds yet, so
+                                // unfinish the step and let it be dispatched,
+                                // and resolved, again rather than strand them.
+                                step_info.step.set_finished(false);
+                                return Err(e);
+                            }
+                        };
+                        if direct.is_empty() {
+                            self.steps.remove(step_info.step.get_drv_path());
+                        }
+                        self.finish_step_rdeps(&step_info.step, &resolved_path, &output, &direct)
+                            .await;
+                        return Ok(RealiseStepResult::Resolved);
                     }
                     CreateStepResult::Valid(step) => step,
                     CreateStepResult::PreviousFailure(step) => {
@@ -1067,21 +1089,40 @@ impl State {
                 // instead, otherwise it will never become runnable (the
                 // original step's drv path differs from the resolved one, so
                 // completing the resolved step wouldn't clear the dep).
+                let mut late = Vec::new();
                 for rdep in step_info.step.clone_rdeps() {
-                    if let Some(rdep) = rdep.step.upgrade() {
-                        rdep.remove_dep(&step_info.step);
-                        resolved_step.make_rdep(&rdep);
+                    if let Some(dep_step) = rdep.step.upgrade() {
+                        dep_step.remove_dep(&step_info.step);
+                        // relation must survive the swap or pop_dynamic_rdeps never fires
+                        if !resolved_step.make_rdep(&dep_step, rdep.relation.clone()) {
+                            late.push((dep_step, rdep.relation));
+                        }
                     }
                 }
+                if !late.is_empty() {
+                    self.wake_late_rdeps(&resolved_step, &resolved_path, late)
+                        .await;
+                }
 
-                // Make the resolved step the new root of the build if the old
-                // unresolved step was previously the root.
-                if *build
-                    .toplevel
-                    .compare_and_swap(&step_info.step, Some(resolved_step))
-                    == Some(step_info.step.clone())
-                {
-                    build.propagate_priorities();
+                // Make the resolved step the new root of every build whose
+                // root was the unresolved step, not just the one dispatched
+                // here; the unresolved step is finished and will never
+                // succeed for them.
+                let mut roots = step_info.step.get_direct_builds();
+                if !roots.iter().any(|b| Arc::ptr_eq(b, &build)) {
+                    roots.push(build.clone());
+                }
+                for b in roots {
+                    if *b
+                        .toplevel
+                        .compare_and_swap(&step_info.step, Some(resolved_step.clone()))
+                        == Some(step_info.step.clone())
+                    {
+                        if !Arc::ptr_eq(&b, &build) {
+                            resolved_step.add_referring_data(Some(&b), None);
+                        }
+                        b.propagate_priorities();
+                    }
                 }
 
                 // New steps runnable
@@ -1733,7 +1774,7 @@ impl State {
     }
 
     #[tracing::instrument(skip(self), fields(%drv_path))]
-    async fn finish_uploaded_step(&self, drv_path: &StorePath) {
+    async fn finish_uploaded_step(self: &Arc<Self>, drv_path: &StorePath) {
         let Some(step) = self.steps.get(drv_path) else {
             // Step is gone (e.g. the upload was re-queued from disk after a
             // restart); the queue monitor revalidates it on the next run.
@@ -1742,7 +1783,23 @@ impl State {
         if step.get_finished() {
             return;
         }
-        complete_step(&step);
+        if step.has_dynamic_rdeps() {
+            // Like `succeed_step`, give dynamic rdeps steps for the
+            // derivations these outputs name before waking them.
+            step.set_finished(true);
+            match self.get_build_output_cached(drv_path).await {
+                Ok(output) => {
+                    self.finish_step_rdeps(&step, drv_path, &output, &step.get_direct_builds())
+                        .await;
+                }
+                Err(e) => {
+                    tracing::error!("Could not read outputs of {drv_path} for dynamic rdeps: {e}");
+                    step.make_rdeps_runnable();
+                }
+            }
+        } else {
+            complete_step(&step);
+        }
         if let Some(fod_checker) = &self.fod_checker {
             fod_checker.to_traverse(drv_path);
         }
@@ -2130,84 +2187,163 @@ impl State {
             tx.commit().await?;
         }
 
-        // Process dynamic rdeps first, as we must add new step dependencies for dynamically
-        // generated derivations
-        {
-            for (dep_step, output_name, relation) in item.step_info.step.pop_dynamic_rdeps() {
-                let Some(dependent_step) = dep_step.upgrade() else {
-                    continue;
-                };
+        self.finish_step_rdeps(&item.step_info.step, drv_path, &output, &direct)
+            .await;
+        Ok(())
+    }
 
-                let resolved_drv = output.outputs.get(&output_name).cloned().ok_or_else(|| {
-                    StateError::from(ResolutionError::DynRdepOutputMissing {
-                        output: output_name.to_string(),
-                        drv: drv_path.clone(),
-                    })
-                })?;
-
-                // Find a build associated with this step. For intermediate steps
-                // (not top-level), `direct` is empty, so we walk the dependency
-                // chain via `get_dependents` to find the owning build.
-                let build = if let Some(b) = direct.first() {
-                    b.clone()
-                } else {
-                    let mut dependents = HashSet::new();
-                    let mut visited_steps = HashSet::new();
-                    item.step_info
-                        .step
-                        .get_dependents(&mut dependents, &mut visited_steps);
-                    let Some(b) = dependents.into_iter().next() else {
-                        tracing::warn!("Finished step does not have associated build");
-                        continue;
-                    };
-                    b
-                };
-
-                // Create the actual step for the new derivation.
-                // finished_drvs is not necessary as it is only a memoization table to reduce
-                // checks if a dependency is finished from the database.
-                // new_steps is not necessary either as
-                let new_runnable: Arc<parking_lot::RwLock<HashSet<Arc<Step>>>> = Arc::default();
-                let new_step = match self
-                    .create_step(
-                        build.clone(),
-                        resolved_drv.clone(),
-                        None,
-                        Some((dependent_step.clone(), relation)),
-                        Arc::default(),
-                        new_runnable.clone(),
-                        InjectCtx::oneshot(self.read_pool.clone()),
-                    )
-                    .await
-                {
-                    CreateStepResult::None => continue,
-                    CreateStepResult::Valid(step) => step,
-                    CreateStepResult::PreviousFailure(step) => {
-                        if let Err(e) = self.handle_previous_failure(build.clone(), step).await {
-                            tracing::error!("Failed to handle previous failure: {e}");
-                        }
-                        // TODO: figure out what to do here
-                        continue;
-                    }
-                };
-
-                for r in new_runnable.read().iter() {
-                    r.make_runnable();
-                }
-
-                // create_step already added the rdep; add the forward dep
-                // unless the new step finished in the meantime (then its
-                // make_rdeps_runnable already woke the dependent and the dep
-                // would linger in deps forever).
-                dependent_step.add_dep_if_unfinished(new_step);
-            }
+    /// Wake a finished step's reverse dependencies. Dynamic rdeps are
+    /// handled first so the generated derivations in `output` get steps
+    /// before `make_rdeps_runnable` runs.
+    ///
+    /// A dynamic rdep that cannot be handled is logged and skipped, so the
+    /// others, and `make_rdeps_runnable`, still run.
+    async fn finish_step_rdeps(
+        self: &Arc<Self>,
+        step: &Arc<Step>,
+        drv_path: &StorePath,
+        output: &BuildOutput,
+        direct: &[Arc<Build>],
+    ) {
+        for (dep_step, output_name, relation) in step.pop_dynamic_rdeps() {
+            let Some(dependent_step) = dep_step.upgrade() else {
+                continue;
+            };
+            self.attach_dynamic_rdep(
+                step,
+                drv_path,
+                output,
+                direct,
+                &dependent_step,
+                &output_name,
+                relation,
+            )
+            .await;
         }
-        item.step_info.step.make_rdeps_runnable();
+        step.make_rdeps_runnable();
 
         // always trigger dispatch, as we now might have a free machine again
         self.trigger_dispatch();
+    }
 
-        Ok(())
+    /// Wake dependents that [`Step::make_rdep`] turned away because `step`
+    /// (built from `drv_path`) had already finished, so neither
+    /// `finish_step_rdeps` nor `make_rdeps_runnable` will see them.
+    async fn wake_late_rdeps(
+        self: &Arc<Self>,
+        step: &Arc<Step>,
+        drv_path: &StorePath,
+        late: Vec<(Arc<Step>, drv::OutputNameChain)>,
+    ) {
+        let output = if late.iter().any(|(_, relation)| !relation.0.is_empty()) {
+            self.get_build_output_cached(drv_path)
+                .await
+                .inspect_err(|e| {
+                    tracing::error!("Could not read outputs of {drv_path} for dynamic rdeps: {e}");
+                })
+                .ok()
+        } else {
+            None
+        };
+        for (dependent_step, mut relation) in late {
+            if let Some(output_name) = relation.pop()
+                && let Some(output) = &output
+            {
+                self.attach_dynamic_rdep(
+                    step,
+                    drv_path,
+                    output,
+                    &[],
+                    &dependent_step,
+                    &output_name,
+                    relation,
+                )
+                .await;
+            }
+            // As `make_rdeps_runnable` would have, had it seen this rdep.
+            dependent_step.make_runnable_if_ready();
+        }
+        self.trigger_dispatch();
+    }
+
+    /// Give `dependent_step` a step for the derivation that `step`'s
+    /// `output_name` output (in `output`) turned out to be, which it then
+    /// depends on through the rest of `relation`.
+    #[allow(clippy::too_many_arguments)]
+    async fn attach_dynamic_rdep(
+        self: &Arc<Self>,
+        step: &Arc<Step>,
+        drv_path: &StorePath,
+        output: &BuildOutput,
+        direct: &[Arc<Build>],
+        dependent_step: &Arc<Step>,
+        output_name: &OutputName,
+        relation: drv::OutputNameChain,
+    ) {
+        let Some(resolved_drv) = output.outputs.get(output_name).cloned() else {
+            tracing::error!(
+                "{}",
+                ResolutionError::DynRdepOutputMissing {
+                    output: output_name.to_string(),
+                    drv: drv_path.clone(),
+                }
+            );
+            return;
+        };
+
+        // Find a build associated with this step. For intermediate steps
+        // (not top-level), `direct` is empty, so we walk the dependency
+        // chain via `get_dependents` to find the owning build.
+        let build = if let Some(b) = direct.first() {
+            b.clone()
+        } else {
+            let mut dependents = HashSet::new();
+            let mut visited_steps = HashSet::new();
+            step.get_dependents(&mut dependents, &mut visited_steps);
+            let Some(b) = dependents.into_iter().next() else {
+                tracing::warn!("Finished step does not have associated build");
+                return;
+            };
+            b
+        };
+
+        // Create the actual step for the new derivation.
+        // finished_drvs is not necessary as it is only a memoization table to reduce
+        // checks if a dependency is finished from the database.
+        // new_steps is not necessary either as
+        let new_runnable: Arc<parking_lot::RwLock<HashSet<Arc<Step>>>> = Arc::default();
+        let new_step = match self
+            .create_step(
+                build.clone(),
+                resolved_drv.clone(),
+                None,
+                Some((dependent_step.clone(), relation)),
+                Arc::default(),
+                new_runnable.clone(),
+                InjectCtx::oneshot(self.read_pool.clone()),
+            )
+            .await
+        {
+            CreateStepResult::None => return,
+            CreateStepResult::Valid(step) => step,
+            CreateStepResult::PreviousFailure(step) => {
+                if let Err(e) = self.handle_previous_failure(build.clone(), step).await {
+                    tracing::error!("Failed to handle previous failure: {e}");
+                }
+                // TODO: figure out what to do here
+                return;
+            }
+        };
+
+        for r in new_runnable.read().iter() {
+            r.make_runnable();
+        }
+
+        // create_step already added the rdep; add the forward dep
+        // unless the new step finished in the meantime (then its
+        // make_rdeps_runnable already woke the dependent and the dep
+        // would linger in deps forever).
+        dependent_step.add_dep_if_unfinished(new_step);
     }
 
     #[tracing::instrument(skip(self), fields(%machine_id, %drv_path), err)]
@@ -2763,6 +2899,74 @@ impl State {
         tokio_util::task::AbortOnDropHandle::new(tokio::spawn(fut.in_current_span()))
     }
 
+    /// Create the step `step` waits on for its input `input_path`, reached
+    /// through the dynamic outputs `relation` names.
+    ///
+    /// For a dynamic input the step needs not `input_path`'s outputs but the
+    /// derivation they name. Normally `input_path` is still to be built, and
+    /// `finish_step_rdeps` creates that derivation's step once it is. If
+    /// `input_path` has already been built, though, nothing would ever do so:
+    /// its step is finished and the dependent would get no dep at all, become
+    /// runnable, and fail to resolve its inputs. So follow the recorded
+    /// outputs here, one level per iteration, until reaching a step that is
+    /// still to be built or the end of the chain.
+    #[allow(clippy::too_many_arguments)]
+    async fn create_input_step(
+        self: Arc<Self>,
+        build: Arc<Build>,
+        mut input_path: StorePath,
+        mut relation: drv::OutputNameChain,
+        step: Arc<Step>,
+        new_steps: Arc<parking_lot::RwLock<HashSet<Arc<Step>>>>,
+        new_runnable: Arc<parking_lot::RwLock<HashSet<Arc<Step>>>>,
+        ctx: Arc<InjectCtx>,
+    ) -> CreateStepResult {
+        loop {
+            // Each input gets its own task. Awaiting the recursion inline
+            // nests poll frames for every graph level on one worker's stack,
+            // which overflowed on deep graphs (#1907).
+            let result = self
+                .clone()
+                .spawn_create_step(
+                    build.clone(),
+                    input_path.clone(),
+                    None,
+                    Some((step.clone(), relation.clone())),
+                    new_steps.clone(),
+                    new_runnable.clone(),
+                    ctx.clone(),
+                )
+                .await
+                .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()));
+            let CreateStepResult::None = result else {
+                return result;
+            };
+            let Some(output_name) = relation.pop() else {
+                return result;
+            };
+            let next = match self.query_known_drv_outputs(&input_path).await {
+                Ok(outputs) => outputs.get(&output_name).cloned(),
+                Err(e) => {
+                    tracing::warn!("Could not query outputs of {input_path}: {e}");
+                    None
+                }
+            };
+            let Some(next) = next else {
+                tracing::error!(
+                    "{input_path} is built, but no output {output_name} is recorded for it; \
+                     {} will not wait for the derivation it names",
+                    step.get_drv_path(),
+                );
+                return CreateStepResult::None;
+            };
+            tracing::debug!(
+                "dynamic input {input_path}^{output_name} of {} is already built: {next}",
+                step.get_drv_path(),
+            );
+            input_path = next;
+        }
+    }
+
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     #[tracing::instrument(skip(
         self,
@@ -2826,23 +3030,15 @@ impl State {
             let mut stream = futures::StreamExt::map(
                 tokio_stream::iter(input_drvs),
                 |(input_path, relation)| {
-                    // Each input gets its own task. Awaiting the recursion
-                    // inline nests poll frames for every graph level on one
-                    // worker's stack, which overflowed on deep graphs (#1907).
-                    let child = self.clone().spawn_create_step(
+                    self.clone().create_input_step(
                         build.clone(),
                         input_path,
-                        None,
-                        Some((step.clone(), relation)),
+                        relation,
+                        step.clone(),
                         new_steps.clone(),
                         new_runnable.clone(),
                         ctx.clone(),
-                    );
-                    async move {
-                        child
-                            .await
-                            .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
-                    }
+                    )
                 },
             )
             .buffered(25);
@@ -3075,21 +3271,28 @@ impl State {
         self.observe_input_drvs(&drv);
 
         let use_substitutes = self.config.get_use_substitutes();
+        let known_outputs = self
+            .query_known_drv_outputs(drv_path)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("Could not query known outputs, continuing: {e}");
+                BTreeMap::new()
+            });
+        // A CA floating output has no path until built; recorded build steps are the only way to find it.
         let output_paths: BTreeMap<OutputName, Option<StorePath>> = drv
             .outputs
             .iter()
             .map(|(name, output)| {
-                (
-                    name.clone(),
-                    output
-                        .path(self.connector.store_dir(), &drv.name, name)
-                        .ok()
-                        .flatten(),
-                )
+                let path = output
+                    .path(self.connector.store_dir(), &drv.name, name)
+                    .ok()
+                    .flatten()
+                    .or_else(|| known_outputs.get(name).cloned());
+                (name.clone(), path)
             })
             .collect();
         let missing_local_outputs = self
-            .missing_local_outputs(build, drv_path, &output_paths, pool)
+            .missing_local_outputs(build, drv_path, &output_paths, &known_outputs, pool)
             .await;
 
         // Handle paths that aren't in the remote store (for pushing).
@@ -3228,15 +3431,9 @@ impl State {
         build: &Arc<Build>,
         drv_path: &StorePath,
         output_paths: &BTreeMap<OutputName, Option<StorePath>>,
+        known_outputs: &BTreeMap<OutputName, StorePath>,
         pool: &Arc<daemon_client_utils::DaemonConnPool>,
     ) -> BTreeMap<OutputName, Option<StorePath>> {
-        let known_outputs = self
-            .query_known_drv_outputs(drv_path)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!("Could not query known outputs, continuing: {e}");
-                BTreeMap::new()
-            });
         let mut conn = pool.acquire().await.ok();
         let mut missing = BTreeMap::new();
         for (name, path) in output_paths {
@@ -3443,31 +3640,60 @@ impl State {
     #[tracing::instrument(skip(self, build), fields(build_id=build.id), err)]
     async fn handle_cached_build(&self, build: Arc<Build>) -> Result<(), StateError> {
         let res = self.get_build_output_cached(&build.drv_path).await?;
+        self.mark_builds_cached(std::slice::from_ref(&build), &res)
+            .await
+    }
 
-        {
-            tracing::info!("marking build {} as succeeded (cached)", build.id);
-            let now = jiff::Timestamp::now().as_second();
-            crate::utils::with_serialization_retry("handle_cached_build", || async {
-                let mut db = self.db.get().await?;
-                let mut tx = db.begin_transaction().await?;
+    /// Finish the direct builds of `step`, whose outputs are those of the
+    /// already built `drv_path`, as cached successes and drop them from
+    /// memory. Returns them with that output.
+    async fn finish_direct_builds_cached(
+        &self,
+        step: &Step,
+        drv_path: &StorePath,
+    ) -> Result<(Vec<Arc<Build>>, BuildOutput), StateError> {
+        let output = self.get_build_output_cached(drv_path).await?;
+        let mut direct = step.get_direct_builds();
+        // Lock build rows in id order so concurrent completions can't deadlock.
+        direct.sort_by_key(|b| b.id);
+        self.mark_builds_cached(&direct, &output).await?;
+        for b in &direct {
+            self.builds.remove_by_id(b.id);
+        }
+        Ok((direct, output))
+    }
 
+    /// Record `builds` as cached successes with `output`, in one transaction.
+    async fn mark_builds_cached(
+        &self,
+        builds: &[Arc<Build>],
+        output: &BuildOutput,
+    ) -> Result<(), StateError> {
+        for b in builds {
+            tracing::info!("marking build {} as succeeded (cached)", b.id);
+        }
+        let now = jiff::Timestamp::now().as_second();
+        crate::utils::with_serialization_retry("mark_builds_cached", || async {
+            let mut db = self.db.get().await?;
+            let mut tx = db.begin_transaction().await?;
+            for b in builds {
                 tx.mark_succeeded_build(
-                    get_mark_build_sccuess_data(&build, &res),
+                    get_mark_build_sccuess_data(b, output),
                     true,
                     now,
                     now,
                     self.connector.store_dir(),
                 )
                 .await?;
-
-                tx.notify_build_finished(build.id, &[]).await?;
-                Ok(tx.commit().await?)
-            })
-            .await?;
+                tx.notify_build_finished(b.id, &[]).await?;
+            }
+            Ok(tx.commit().await?)
+        })
+        .await?;
+        for b in builds {
             self.metrics.nr_builds_done.inc();
+            b.set_finished_in_db(true);
         }
-        build.set_finished_in_db(true);
-
         Ok(())
     }
 
@@ -3478,25 +3704,44 @@ impl State {
     ) -> Result<BuildOutput, StateError> {
         let drv = self.read_derivation(drv_path).await?;
 
-        let output_paths: BTreeMap<OutputName, Option<StorePath>> = drv
+        let mut output_paths: BTreeMap<OutputName, Option<StorePath>> = drv
             .outputs
             .iter()
             .map(|(name, output)| {
-                (
-                    name.clone(),
-                    output
-                        .path(self.connector.store_dir(), &drv.name, name)
-                        .ok()
-                        .flatten(),
-                )
+                let path = output
+                    .path(self.connector.store_dir(), &drv.name, name)
+                    .ok()
+                    .flatten();
+                (name.clone(), path)
             })
             .collect();
+        // A CA floating output has no path until built; recorded build steps
+        // are the only way to find it.
+        if output_paths.values().any(Option::is_none) {
+            let known_outputs = self.query_known_drv_outputs(drv_path).await?;
+            for (name, path) in &mut output_paths {
+                if path.is_none() {
+                    *path = known_outputs.get(name).cloned();
+                }
+            }
+        }
+
+        // Finishing a build as cached writes these paths to buildoutputs, so a
+        // gap there would record NULL rather than fail loudly.
+        if let Some(name) = output_paths
+            .iter()
+            .find_map(|(n, p)| p.is_none().then_some(n))
+        {
+            return Err(ResolutionError::MissingRecordedOutput {
+                drv: drv_path.clone(),
+                name: name.to_string(),
+            }
+            .into());
+        }
+
         {
             let mut db = self.db.get().await?;
-            for out_path in output_paths.values() {
-                let Some(out_path) = out_path else {
-                    continue;
-                };
+            for out_path in output_paths.values().flatten() {
                 let Some(db_build_output) = db
                     .get_build_output_for_path(self.connector.store_dir(), out_path)
                     .await?
