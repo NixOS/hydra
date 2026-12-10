@@ -531,12 +531,13 @@ impl Step {
             .store(state.deps.len() as u64, Ordering::Relaxed);
     }
 
-    pub fn make_rdep(self: &Arc<Self>, dep: &Arc<Self>) {
+    /// Make `dep` depend on this step through `relation`.
+    pub fn make_rdep(self: &Arc<Self>, dep: &Arc<Self>, relation: OutputNameChain) {
         dep.add_dep(self.clone());
         let mut state = self.state.write();
         state.rdeps.push(ReverseDep {
             step: Arc::downgrade(dep),
-            relation: OutputNameChain::default(),
+            relation,
         });
         self.atomic_state
             .rdeps_len
