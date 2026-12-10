@@ -4,13 +4,13 @@
   inputs.nixpkgs.url = "https://channels.nixos.org/nixos-26.11/nixexprs.tar.xz";
 
   inputs.nix = {
-    url = "github:NixOS/nix/2.35-maintenance";
+    url = "github:NixOS/nix/2.36-maintenance";
     # We want to control the deps precisely
     flake = false;
   };
 
   inputs.nix-eval-jobs = {
-    url = "github:NixOS/nix-eval-jobs/v2.35.4";
+    url = "github:NixOS/nix-eval-jobs/main";
     # We want to control the deps precisely
     flake = false;
   };
@@ -84,22 +84,27 @@
         packageSetsFor
         ;
 
-      packageSetsForSystem = forEachSystem (system: packageSetsFor nixpkgs.legacyPackages.${system});
+      packageSetsForSystem = forEachSystem (
+        system:
+        packageSetsFor {
+          pkgs = nixpkgs.legacyPackages.${system};
+        }
+      );
 
       packageSetsForCross = forEachLinuxSystem (
         system:
         forEachCrossSystem (
           crossSystem:
-          packageSetsFor (
-            import nixpkgs {
+          packageSetsFor {
+            pkgs = import nixpkgs {
               localSystem = {
                 inherit system;
               };
               crossSystem = {
                 config = crossSystem;
               };
-            }
-          )
+            };
+          }
         )
       );
 
@@ -123,7 +128,7 @@
       overlays.default =
         final: prev:
         let
-          packageSets = packageSetsFor final;
+          packageSets = packageSetsFor { pkgs = final; };
         in
         {
           craneLib = crane.mkLib final;
