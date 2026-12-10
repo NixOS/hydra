@@ -532,9 +532,17 @@ impl Step {
     }
 
     /// Make `dep` depend on this step through `relation`.
-    pub fn make_rdep(self: &Arc<Self>, dep: &Arc<Self>, relation: OutputNameChain) {
-        dep.add_dep(self.clone());
+    ///
+    /// Records nothing and returns false if this step has already
+    /// finished. The check is made under this step's lock, which
+    /// [`make_rdeps_runnable`](Self::make_rdeps_runnable) also holds, so
+    /// either that wakes `dep` or the caller learns it has to.
+    pub fn make_rdep(self: &Arc<Self>, dep: &Arc<Self>, relation: OutputNameChain) -> bool {
         let mut state = self.state.write();
+        if self.get_finished() {
+            return false;
+        }
+        dep.add_dep(self.clone());
         state.rdeps.push(ReverseDep {
             step: Arc::downgrade(dep),
             relation,
@@ -542,6 +550,15 @@ impl Step {
         self.atomic_state
             .rdeps_len
             .store(state.rdeps.len() as u64, Ordering::Relaxed);
+        true
+    }
+
+    /// Make this step runnable if it was created and has no deps left.
+    pub fn make_runnable_if_ready(&self) {
+        let ready = self.state.read().deps.is_empty() && self.atomic_state.get_created();
+        if ready && !self.get_finished() {
+            self.make_runnable();
+        }
     }
 
     /// Whether some reverse dependency waits on a derivation this step's
