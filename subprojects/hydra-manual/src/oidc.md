@@ -53,6 +53,7 @@ Register `https://<hydra>/oidc-callback/<provider>` as the redirect URI at the I
 | `client_secret_file` | File containing only the client secret, used instead of `client_secret`. |
 | `ca_file` | CA bundle for verifying the provider's TLS certificate. |
 | `extra_scopes` | Space-separated scopes to request in addition to `openid profile email`. |
+| `require_nbf` | Defaults to `1`, requiring the `nbf` claim. Some providers omit it. |
 | `end_session_endpoint` | Where to send the browser on sign-out. Overrides the discovery document. |
 | `role_claim` | Claim to read roles from. Defaults to `hydra_roles`. |
 | `role_mapping` | Translates claim values into Hydra roles, see [Roles](#roles). |
