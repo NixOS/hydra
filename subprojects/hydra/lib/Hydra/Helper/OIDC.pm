@@ -287,7 +287,7 @@ sub validateToken ($self, $token) {
                     grep { $_ eq $self->{conf}->{client_id} } ref $aud eq 'ARRAY' ? @$aud : ($aud)
                 },
                 verify_exp => 1,
-                verify_nbf => 1,
+                verify_nbf => ($self->{conf}->{require_nbf} // 1) ? 1 : undef,
             );
         } catch ($e) {
             next if $e =~ /kid_keys lookup failed/ && !$force_refresh;
