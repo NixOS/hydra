@@ -957,35 +957,27 @@ async fn import_requisites<T: IntoIterator<Item = StorePath>>(
 ) -> eyre::Result<()> {
     let requisites = filter_missing(pool, roots, requisites.into_iter().collect(), 50).await?;
 
-    let (input_drvs, input_srcs): (Vec<_>, Vec<_>) =
-        requisites.into_iter().partition(StorePath::is_derivation);
-
-    for srcs in input_srcs.chunks(max_concurrent_downloads) {
-        import_paths(
-            client.clone(),
-            pool,
-            connector.clone(),
-            metrics.clone(),
-            roots,
-            srcs.to_vec(),
-            true,
-            use_substitutes,
-        )
-        .await?;
-    }
-
-    for drvs in input_drvs.chunks(max_concurrent_downloads) {
-        import_paths(
-            client.clone(),
-            pool,
-            connector.clone(),
-            metrics.clone(),
-            roots,
-            drvs.to_vec(),
-            true,
-            false, // never use substitute for drvs
-        )
-        .await?;
+    // Import in the closure's dependency order: a path can only be added
+    // once its references are valid. Other paths can reference derivations
+    // too (dynamic derivations' outputs do, e.g. nix-ninja's
+    // `*-drv-ninja-build.json`), so importing all non-derivations first
+    // failed with "path ... is not valid". Runs of one kind are imported
+    // together, derivations never through substituters.
+    for run in requisites.chunk_by(|a, b| a.is_derivation() == b.is_derivation()) {
+        let is_drv = run[0].is_derivation();
+        for paths in run.chunks(max_concurrent_downloads) {
+            import_paths(
+                client.clone(),
+                pool,
+                connector.clone(),
+                metrics.clone(),
+                roots,
+                paths.to_vec(),
+                true,
+                use_substitutes && !is_drv,
+            )
+            .await?;
+        }
     }
 
     Ok(())
