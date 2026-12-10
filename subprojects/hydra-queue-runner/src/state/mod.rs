@@ -2198,82 +2198,105 @@ impl State {
         output: &BuildOutput,
         direct: &[Arc<Build>],
     ) {
-        {
-            for (dep_step, output_name, relation) in step.pop_dynamic_rdeps() {
-                let Some(dependent_step) = dep_step.upgrade() else {
-                    continue;
-                };
-
-                let Some(resolved_drv) = output.outputs.get(&output_name).cloned() else {
-                    tracing::error!(
-                        "{}",
-                        ResolutionError::DynRdepOutputMissing {
-                            output: output_name.to_string(),
-                            drv: drv_path.clone(),
-                        }
-                    );
-                    continue;
-                };
-
-                // Find a build associated with this step. For intermediate steps
-                // (not top-level), `direct` is empty, so we walk the dependency
-                // chain via `get_dependents` to find the owning build.
-                let build = if let Some(b) = direct.first() {
-                    b.clone()
-                } else {
-                    let mut dependents = HashSet::new();
-                    let mut visited_steps = HashSet::new();
-                    step.get_dependents(&mut dependents, &mut visited_steps);
-                    let Some(b) = dependents.into_iter().next() else {
-                        tracing::warn!("Finished step does not have associated build");
-                        continue;
-                    };
-                    b
-                };
-
-                // Create the actual step for the new derivation.
-                // finished_drvs is not necessary as it is only a memoization table to reduce
-                // checks if a dependency is finished from the database.
-                // new_steps is not necessary either as
-                let new_runnable: Arc<parking_lot::RwLock<HashSet<Arc<Step>>>> = Arc::default();
-                let new_step = match self
-                    .create_step(
-                        build.clone(),
-                        resolved_drv.clone(),
-                        None,
-                        Some((dependent_step.clone(), relation)),
-                        Arc::default(),
-                        new_runnable.clone(),
-                        InjectCtx::oneshot(self.read_pool.clone()),
-                    )
-                    .await
-                {
-                    CreateStepResult::None => continue,
-                    CreateStepResult::Valid(step) => step,
-                    CreateStepResult::PreviousFailure(step) => {
-                        if let Err(e) = self.handle_previous_failure(build.clone(), step).await {
-                            tracing::error!("Failed to handle previous failure: {e}");
-                        }
-                        // TODO: figure out what to do here
-                        continue;
-                    }
-                };
-
-                for r in new_runnable.read().iter() {
-                    r.make_runnable();
-                }
-
-                // create_step already added the rdep; add the forward dep
-                // unless the new step finished in the meantime (then its
-                // make_rdeps_runnable already woke the dependent and the dep
-                // would linger in deps forever).
-                dependent_step.add_dep_if_unfinished(new_step);
-            }
+        for (dep_step, output_name, relation) in step.pop_dynamic_rdeps() {
+            let Some(dependent_step) = dep_step.upgrade() else {
+                continue;
+            };
+            self.attach_dynamic_rdep(
+                step,
+                drv_path,
+                output,
+                direct,
+                &dependent_step,
+                &output_name,
+                relation,
+            )
+            .await;
         }
         step.make_rdeps_runnable();
 
         // always trigger dispatch, as we now might have a free machine again
         self.trigger_dispatch();
+    }
+
+    /// Give `dependent_step` a step for the derivation that `step`'s
+    /// `output_name` output (in `output`) turned out to be, which it then
+    /// depends on through the rest of `relation`.
+    #[allow(clippy::too_many_arguments)]
+    async fn attach_dynamic_rdep(
+        self: &Arc<Self>,
+        step: &Arc<Step>,
+        drv_path: &StorePath,
+        output: &BuildOutput,
+        direct: &[Arc<Build>],
+        dependent_step: &Arc<Step>,
+        output_name: &OutputName,
+        relation: drv::OutputNameChain,
+    ) {
+        let Some(resolved_drv) = output.outputs.get(output_name).cloned() else {
+            tracing::error!(
+                "{}",
+                ResolutionError::DynRdepOutputMissing {
+                    output: output_name.to_string(),
+                    drv: drv_path.clone(),
+                }
+            );
+            return;
+        };
+
+        // Find a build associated with this step. For intermediate steps
+        // (not top-level), `direct` is empty, so we walk the dependency
+        // chain via `get_dependents` to find the owning build.
+        let build = if let Some(b) = direct.first() {
+            b.clone()
+        } else {
+            let mut dependents = HashSet::new();
+            let mut visited_steps = HashSet::new();
+            step.get_dependents(&mut dependents, &mut visited_steps);
+            let Some(b) = dependents.into_iter().next() else {
+                tracing::warn!("Finished step does not have associated build");
+                return;
+            };
+            b
+        };
+
+        // Create the actual step for the new derivation.
+        // finished_drvs is not necessary as it is only a memoization table to reduce
+        // checks if a dependency is finished from the database.
+        // new_steps is not necessary either as
+        let new_runnable: Arc<parking_lot::RwLock<HashSet<Arc<Step>>>> = Arc::default();
+        let new_step = match self
+            .create_step(
+                build.clone(),
+                resolved_drv.clone(),
+                None,
+                Some((dependent_step.clone(), relation)),
+                Arc::default(),
+                new_runnable.clone(),
+                InjectCtx::oneshot(self.read_pool.clone()),
+            )
+            .await
+        {
+            CreateStepResult::None => return,
+            CreateStepResult::Valid(step) => step,
+            CreateStepResult::PreviousFailure(step) => {
+                if let Err(e) = self.handle_previous_failure(build.clone(), step).await {
+                    tracing::error!("Failed to handle previous failure: {e}");
+                }
+                // TODO: figure out what to do here
+                return;
+            }
+        };
+
+        for r in new_runnable.read().iter() {
+            r.make_runnable();
+        }
+
+        // create_step already added the rdep; add the forward dep
+        // unless the new step finished in the meantime (then its
+        // make_rdeps_runnable already woke the dependent and the dep
+        // would linger in deps forever).
+        dependent_step.add_dep_if_unfinished(new_step);
     }
 
     #[tracing::instrument(skip(self), fields(%machine_id, %drv_path), err)]
