@@ -35,7 +35,7 @@
                 "http/json"
               ]
             );
-            default = null;
+            default = "grpc";
           };
 
           headers = lib.mkOption {
@@ -47,8 +47,8 @@
 
           serviceName = lib.mkOption {
             description = "Service name reported to the collector (`OTEL_SERVICE_NAME`). Defaults to the binary name (`${binary}`).";
-            type = lib.types.nullOr lib.types.singleLineStr;
-            default = null;
+            type = lib.types.singleLineStr;
+            default = binary;
           };
 
           extraEnv = lib.mkOption {
