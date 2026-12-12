@@ -207,6 +207,15 @@ in
               type = lib.types.ints.unsigned;
               default = 64 * 1024 * 1024;
             };
+            presenceCacheTtlInS = lib.mkOption {
+              description = ''
+                How long, in seconds, the queue runner trusts a narinfo it found in a remote S3 store without
+                checking again. It won't upload such a path again within this window, so a garbage collector
+                for the store must keep these paths.
+              '';
+              type = lib.types.ints.unsigned;
+              default = 60 * 24 * 60 * 60;
+            };
           };
         };
         default = { };
