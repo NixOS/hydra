@@ -94,9 +94,16 @@ in
               default = false;
             };
             rootsDir = lib.mkOption {
-              description = "Gcroots directory, defaults to /nix/var/nix/gcroots/per-user/$LOGNAME/hydra-roots";
+              description = ''
+                Where to root built outputs. It must be the directory
+                `hydra-update-gc-roots` tidies, or nothing ever removes the roots.
+                `null` means /nix/var/nix/gcroots/per-user/$LOGNAME/hydra-roots.
+              '';
               type = lib.types.nullOr lib.types.path;
-              default = null;
+              # The module also works without the web app, hence `or`.
+              default =
+                if config.services.hydra-dev.enable or false then config.services.hydra-dev.gcRootsDir else null;
+              defaultText = lib.literalExpression "if config.services.hydra-dev.enable then config.services.hydra-dev.gcRootsDir else null";
             };
             maxRetries = lib.mkOption {
               description = "Number of maximum amount of retries for a build step.";

@@ -78,6 +78,13 @@ in
             | xargs -r mv -f -t ${cfg.gcRootsDir}/
           rmdir /nix/var/nix/gcroots/per-user/hydra-www/hydra-roots
         fi
+
+        # Move legacy hydra-queue-runner roots, which nothing tidied.
+        if [ -e /nix/var/nix/gcroots/per-user/hydra-queue-runner/hydra-roots ]; then
+          find /nix/var/nix/gcroots/per-user/hydra-queue-runner/hydra-roots/ -mindepth 1 -maxdepth 1 \
+            | xargs -r mv -f -t ${cfg.gcRootsDir}/
+          rmdir /nix/var/nix/gcroots/per-user/hydra-queue-runner/hydra-roots
+        fi
       '';
       serviceConfig = {
         ExecStart = lib.escapeShellArgs [
