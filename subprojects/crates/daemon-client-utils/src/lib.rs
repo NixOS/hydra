@@ -92,8 +92,8 @@ impl NixDaemonStoreConfig {
     }
 
     /// Where Hydra roots what it needs kept when no directory is configured.
-    /// The queue runner and the evaluator must agree on it, because
-    /// `hydra-update-gc-roots` tidies it.
+    /// It depends on `$LOGNAME`, so services running as different users must
+    /// set the directory that `hydra-update-gc-roots` tidies explicitly.
     #[must_use]
     pub fn default_roots_dir(&self, logname: &str) -> PathBuf {
         self.state_dir

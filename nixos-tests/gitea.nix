@@ -200,6 +200,16 @@ in
         + '|  jq .buildstatus | xargs test 0 -eq'
     )
 
+    # The queue runner roots outputs where hydra-update-gc-roots tidies them.
+    build = json.loads(server.succeed(
+        'curl -Lf -s http://localhost:3000/build/1 -H "Accept: application/json"'
+    ))
+    root = build["buildoutputs"]["out"]["path"].rsplit("/", 1)[-1]
+    # The runner adds the root just after it marks the build finished.
+    server.wait_until_succeeds(f"test -L /nix/var/nix/gcroots/hydra/{root}", timeout=60)
+    server.succeed("systemctl start --wait hydra-update-gc-roots.service")
+    server.succeed(f"test -e /nix/var/nix/gcroots/hydra/{root}")
+
     statuses_cmd = (
         'curl -Lf -s "http://localhost:3001/api/v1/repos/root/repo/statuses/$(cd /tmp/repo && git show | head -n1 | awk "{print \\$2}")" '
         + "-H 'Accept: application/json' -H 'Content-Type: application/json' "
