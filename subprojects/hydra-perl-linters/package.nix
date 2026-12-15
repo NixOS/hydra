@@ -19,6 +19,7 @@ stdenv.mkDerivation (finalAttrs: {
     root = ../..;
     fileset = lib.fileset.unions [
       ../../subprojects/hydra-perl-linters
+      ../../scripts/yath-job-count.pl
       ../../version.txt
     ];
   };

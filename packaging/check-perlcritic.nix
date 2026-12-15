@@ -27,6 +27,7 @@ stdenv.mkDerivation (finalAttrs: {
       ../subprojects/hydra-perl-linters
       ../subprojects/hydra-tests
       ../subprojects/nix-perl
+      ../scripts
     ];
   };
 
