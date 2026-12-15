@@ -98,16 +98,16 @@ sub new {
             $defaults{store_uri} = "file://$deststoredir";
         }
 
-        # Settings as a hash are written as `hydra.json`, which is how a test
-        # should give them. A string is the Apache-style syntax, written as
-        # `hydra.conf`: kept for the tests that are about that syntax, such as
-        # its `Include`.
+        # A hash of settings becomes `hydra.json`, in the envelope the NixOS
+        # module writes. This is how a test should give them. A string is the
+        # Apache-style syntax, written as `hydra.conf`: kept for the tests that
+        # are about that syntax, such as its `Include`.
         my $hydra_config = $opts{'hydra_config'} // {};
         if (ref $hydra_config eq "HASH") {
             $central->{hydra_config_file} = "$dir/hydra.json";
             write_file($central->{hydra_config_file},
                 JSON::MaybeXS->new(canonical => 1, pretty => 1)
-                    ->encode({ %defaults, %$hydra_config }));
+                    ->encode({ settings => { %defaults, %$hydra_config } }));
         } else {
             $central->{hydra_config_file} = "$dir/hydra.conf";
             write_file($central->{hydra_config_file},

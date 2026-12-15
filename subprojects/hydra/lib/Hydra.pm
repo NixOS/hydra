@@ -6,11 +6,10 @@ use parent 'Catalyst';
 use Moose;
 use Hydra::Plugin;
 use Hydra::Model::DB;
-use Hydra::Config qw(getLDAPConfigAmbient);
+use Hydra::Config qw(getHydraConfig getLDAPConfigAmbient);
 use Hydra::Helper::OIDC qw(resolveOIDCConfig);
 use Catalyst::Runtime '5.70';
-use Catalyst qw/ConfigLoader
-                Static::Simple
+use Catalyst qw/Static::Simple
                 StackTrace
                 Authentication
                 Authorization::Roles
@@ -47,11 +46,6 @@ __PACKAGE__->config(
             },
         },
         ldap => getLDAPConfigAmbient()->{'config'}
-    },
-    'Plugin::ConfigLoader' => {
-        driver => {
-            'General' => \%Hydra::Config::configGeneralOpts
-        }
     },
     'Plugin::PrometheusTiny' => {
         include_action_labels => 1,
@@ -100,6 +94,9 @@ __PACKAGE__->config(
         out => { force => 'jpeg' }
     },
 );
+
+# Load settings through `Hydra::Config`, as every other Hydra program does.
+__PACKAGE__->config(getHydraConfig());
 
 __PACKAGE__->apply_request_class_roles(qw/Catalyst::TraitFor::Request::ProxyBase/);
 
