@@ -95,6 +95,7 @@ stdenv.mkDerivation (finalAttrs: {
     root = ../..;
     fileset = lib.fileset.unions [
       ../../subprojects/hydra-tests
+      ../../scripts/yath-job-count.pl
       ../../version.txt
     ];
   };
