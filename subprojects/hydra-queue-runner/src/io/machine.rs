@@ -1,4 +1,5 @@
 use harmonia_store_path::StorePath;
+use std::collections::BTreeMap;
 use std::sync::{Arc, atomic::Ordering};
 
 use smallvec::SmallVec;
@@ -141,7 +142,6 @@ impl MachineStats {
 
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(clippy::struct_excessive_bools)]
 pub struct Machine {
     systems: SmallVec<[crate::state::System; 4]>,
     hostname: String,
@@ -167,9 +167,48 @@ pub struct Machine {
     stats: MachineStats,
     jobs: Vec<StorePath>,
 
-    has_capacity: bool,
-    has_dynamic_capacity: bool,
-    has_static_capacity: bool,
+    /// Limits that currently block new jobs, considering `machine_free_fn`.
+    /// Empty if and only if the machine has capacity.
+    ///
+    /// The key is the name of the limit being hit, and the value is information about that limit.
+    capacity_limits: CapacityLimits,
+}
+
+/// Serializes each reading with the details the machine status page needs to
+/// render it, which come from the key.
+#[derive(Debug)]
+pub struct CapacityLimits(BTreeMap<crate::state::CapacityLimit, crate::state::LimitReading>);
+
+impl serde::Serialize for CapacityLimits {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(
+            self.0
+                .iter()
+                .map(|(&limit, &reading)| (limit, LabeledReading::new(limit, reading))),
+        )
+    }
+}
+
+/// Only built while serializing [`CapacityLimits`], from a key and its value,
+/// so the details always match the key.
+#[derive(serde::Serialize)]
+struct LabeledReading {
+    label: &'static str,
+    unit: &'static str,
+    op: &'static str,
+    #[serde(flatten)]
+    reading: crate::state::LimitReading,
+}
+
+impl LabeledReading {
+    fn new(limit: crate::state::CapacityLimit, reading: crate::state::LimitReading) -> Self {
+        Self {
+            label: limit.label(),
+            unit: limit.unit(),
+            op: limit.op().as_str(),
+            reading,
+        }
+    }
 }
 
 impl Machine {
@@ -180,6 +219,7 @@ impl Machine {
         free_fn: crate::config::MachineFreeFn,
     ) -> Self {
         let jobs = { item.jobs.read().iter().map(|j| j.path.clone()).collect() };
+        let capacity_limits = CapacityLimits(item.reached_limits(free_fn).collect());
         let time = jiff::Timestamp::now();
         Self {
             systems: item.systems.clone(),
@@ -206,9 +246,39 @@ impl Machine {
 
             stats: MachineStats::from(&item.stats, time.as_second()),
             jobs,
-            has_capacity: item.has_capacity(free_fn),
-            has_dynamic_capacity: item.has_dynamic_capacity(),
-            has_static_capacity: item.has_static_capacity(),
+            capacity_limits,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{CapacityLimit, LimitReading};
+
+    #[test]
+    fn test_capacity_limits_json() {
+        let limits = CapacityLimits(
+            [(
+                CapacityLimit::MaxJobs,
+                LimitReading {
+                    value: 2.0,
+                    threshold: 2.0,
+                },
+            )]
+            .into(),
+        );
+        assert_eq!(
+            serde_json::to_value(&limits).unwrap(),
+            serde_json::json!({
+                "max_jobs": {
+                    "label": "Running jobs",
+                    "unit": "count",
+                    "op": ">=",
+                    "value": 2.0,
+                    "threshold": 2.0,
+                },
+            }),
+        );
     }
 }

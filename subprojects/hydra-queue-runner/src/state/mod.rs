@@ -116,7 +116,10 @@ use harmonia_store_derivation::derivation::Derivation;
 use harmonia_store_path::StorePath;
 use hydra_programs::Program as _;
 pub use jobset::{Jobset, JobsetID, Jobsets};
-pub use machine::{Machine, Message as MachineMessage, Pressure, Stats as MachineStats};
+pub use machine::{
+    CapacityLimit, LimitReading, Machine, Message as MachineMessage, Pressure,
+    Stats as MachineStats,
+};
 pub use queue::{BuildQueueStats, Queues};
 pub use step::{Step, Steps};
 pub use step_info::StepInfo;
