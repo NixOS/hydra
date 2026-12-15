@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR REPLACE INTO narinfo_seen (hash, seen_at) VALUES (?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "2a5f1063b5e2b0e1b55299c248c2e5727d0544bcdcb5452cecb7d3f6f1db0664"
+}

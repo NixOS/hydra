@@ -158,6 +158,11 @@ const fn default_max_log_size() -> u64 {
     64 << 20 // 64 MiB
 }
 
+const fn default_presence_cache_ttl_in_s() -> u64 {
+    // Long TTL, okay for cache.nixos.org but probably not in general
+    60 * 24 * 60 * 60 // 60 days
+}
+
 #[derive(Debug, Default, serde::Deserialize, Copy, Clone, PartialEq, Eq)]
 pub enum MachineSortFn {
     SpeedFactorOnly,
@@ -302,6 +307,11 @@ struct AppConfig {
     forced_substituters: Vec<String>,
 
     overflow_store: Option<OverflowStore>,
+
+    // How long a narinfo seen in a remote store is trusted without another HEAD.
+    // The queue runner won't upload a path again within this window, even if the store deleted it.
+    #[serde(default = "default_presence_cache_ttl_in_s")]
+    presence_cache_ttl_in_s: u64,
 }
 
 /// Prepared configuration of the application
@@ -339,6 +349,7 @@ pub struct PreparedApp {
     pub max_log_size: u64,
     pub forced_substituters: Vec<String>,
     pub overflow_store: Option<OverflowStore>,
+    pub presence_cache_ttl: std::time::Duration,
 }
 
 impl TryFrom<AppConfig> for PreparedApp {
@@ -431,6 +442,7 @@ impl TryFrom<AppConfig> for PreparedApp {
             max_log_size: val.max_log_size,
             forced_substituters: val.forced_substituters,
             overflow_store: val.overflow_store,
+            presence_cache_ttl: std::time::Duration::from_secs(val.presence_cache_ttl_in_s),
         })
     }
 }
@@ -610,6 +622,12 @@ impl App {
     }
 
     #[must_use]
+    pub fn get_presence_cache_ttl(&self) -> std::time::Duration {
+        let inner = self.inner.load();
+        inner.presence_cache_ttl
+    }
+
+    #[must_use]
     pub fn get_use_substitutes(&self) -> bool {
         let inner = self.inner.load();
         inner.use_substitutes
@@ -783,6 +801,12 @@ mod tests {
         assert!(on.upload_local_outputs);
         let off: super::AppConfig = toml::from_str("uploadLocalOutputs = false").unwrap();
         assert!(!off.upload_local_outputs);
+    }
+
+    #[test]
+    fn presence_cache_ttl_is_configurable() {
+        let set: super::AppConfig = toml::from_str("presenceCacheTtlInS = 3600").unwrap();
+        assert_eq!(set.presence_cache_ttl_in_s, 3600);
     }
 
     #[test]

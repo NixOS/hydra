@@ -1,16 +1,16 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT expiry FROM narinfo_presence WHERE hash = ?",
+  "query": "SELECT seen_at FROM narinfo_seen WHERE hash = ?",
   "describe": {
     "columns": [
       {
-        "name": "expiry",
+        "name": "seen_at",
         "ordinal": 0,
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "narinfo_presence",
-            "name": "expiry"
+            "table": "narinfo_seen",
+            "name": "seen_at"
           }
         }
       }
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "71138a1fe18f291fc29ae28af7dac0dcf7daec9ac46f112937392991a0c0ddf9"
+  "hash": "ffa2826c22a5ac43b5f2c167dceb62288cb67ae4ddc2d1b2d65021bf944333b2"
 }

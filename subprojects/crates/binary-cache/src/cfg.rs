@@ -57,21 +57,18 @@ impl S3CacheConfig {
             buffer_size: 8 * 1024 * 1024,
             presigned_url_expiry: std::time::Duration::from_hours(1),
             presence_cache_path: None,
-            // FIXME: Long TTL, okay for cache.nixos.org but probably not in general,
-            presence_cache_ttl: std::time::Duration::from_hours(60 * 24),
+            presence_cache_ttl: std::time::Duration::ZERO,
         }
     }
 
     #[must_use]
     pub fn with_presence_cache(
         mut self,
-        path: Option<std::path::PathBuf>,
-        ttl: Option<std::time::Duration>,
+        path: std::path::PathBuf,
+        ttl: std::time::Duration,
     ) -> Self {
-        self.presence_cache_path = path;
-        if let Some(ttl) = ttl {
-            self.presence_cache_ttl = ttl;
-        }
+        self.presence_cache_path = Some(path);
+        self.presence_cache_ttl = ttl;
         self
     }
 
