@@ -19,7 +19,7 @@ our @EXPORT = qw(
     evalEmailNotificationEnabled
 );
 
-our %configGeneralOpts = (-UseApacheInclude => 1, -IncludeAgain => 1, -IncludeRelative => 1);
+my %configGeneralOpts = (-UseApacheInclude => 1, -IncludeAgain => 1, -IncludeRelative => 1);
 
 our @EXPORT_OK = qw(
     normalize_oidc_role_mappings
