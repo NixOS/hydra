@@ -34,7 +34,7 @@ END %]
                 <li><b>System types:&nbsp;</b>[% comma=0; FOREACH system IN m.value.systemTypes %][% IF comma; %], [% ELSE; comma = 1; END %]<tt>[% system | html%]</tt>[% END %]</li>
                 <li><b>Supported Features:&nbsp;</b>[% comma=0; FOREACH feat IN m.value.supportedFeatures %][% IF comma; %], [% ELSE; comma = 1; END %]<tt>[% feat| html %]</tt>[% END %]</li>
                 <li><b>Mandatory Features:&nbsp;</b>[% comma=0; FOREACH feat IN m.value.mandatoryFeatures %][% IF comma; %], [% ELSE; comma = 1; END %]<tt>[% feat| html %]</tt>[% END %]</li>
-                <li><b>Capacity:&nbsp;</b>[% INCLUDE renderYesNo value=m.value.hasCapacity %]</li>
+                <li><b>Capacity:&nbsp;</b>[% INCLUDE renderYesNo value=(m.value.capacityLimits.size == 0) %]</li>
                 [% IF m.value.capacityLimits.size %]
                     <li><b>Blocked by:&nbsp;</b>
                         <table class="pressureTable">

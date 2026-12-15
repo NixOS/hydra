@@ -167,9 +167,8 @@ pub struct Machine {
     stats: MachineStats,
     jobs: Vec<StorePath>,
 
-    has_capacity: bool,
-
     /// Limits that currently block new jobs, considering `machine_free_fn`.
+    /// Empty if and only if the machine has capacity.
     ///
     /// The key is the name of the limit being hit, and the value is information about that limit.
     capacity_limits: BTreeMap<&'static str, LimitReading>,
@@ -235,7 +234,6 @@ impl Machine {
 
             stats: MachineStats::from(&item.stats, time.as_second()),
             jobs,
-            has_capacity: capacity_limits.is_empty(),
             capacity_limits,
         }
     }

@@ -397,7 +397,6 @@ sub getMachines {
             , mandatoryFeatures => [ @{$machine->{mandatoryFeatures}} ]
             # New fields for the machine status
             , primarySystemType => $machine->{systems}[0]
-            , hasCapacity => $machine->{hasCapacity}
             , capacityLimits => $machine->{capacityLimits}
             , score => $machine->{score}
             , stats => $machine->{stats}
