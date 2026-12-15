@@ -1,4 +1,5 @@
 use harmonia_store_path::StorePath;
+use std::collections::BTreeMap;
 use std::sync::{Arc, atomic::Ordering};
 
 use smallvec::SmallVec;
@@ -167,14 +168,16 @@ pub struct Machine {
     jobs: Vec<StorePath>,
 
     has_capacity: bool,
-    /// Limits that currently block new jobs, considering `machine_free_fn`
-    capacity_limits: Vec<LimitReading>,
+
+    /// Limits that currently block new jobs, considering `machine_free_fn`.
+    ///
+    /// The key is the name of the limit being hit, and the value is information about that limit.
+    capacity_limits: BTreeMap<&'static str, LimitReading>,
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LimitReading {
-    limit: &'static str,
     label: &'static str,
     unit: &'static str,
     op: &'static str,
@@ -185,7 +188,6 @@ pub struct LimitReading {
 impl From<crate::state::LimitReading> for LimitReading {
     fn from(r: crate::state::LimitReading) -> Self {
         Self {
-            limit: r.limit.as_str(),
             label: r.limit.label(),
             unit: r.limit.unit(),
             op: r.limit.op().as_str(),
@@ -203,8 +205,10 @@ impl Machine {
         free_fn: crate::config::MachineFreeFn,
     ) -> Self {
         let jobs = { item.jobs.read().iter().map(|j| j.path.clone()).collect() };
-        let capacity_limits: Vec<LimitReading> =
-            item.reached_limits(free_fn).map(Into::into).collect();
+        let capacity_limits: BTreeMap<_, LimitReading> = item
+            .reached_limits(free_fn)
+            .map(|r| (r.limit.as_str(), r.into()))
+            .collect();
         let time = jiff::Timestamp::now();
         Self {
             systems: item.systems.clone(),

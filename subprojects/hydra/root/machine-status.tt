@@ -38,7 +38,7 @@ END %]
                 [% IF m.value.capacityLimits.size %]
                     <li><b>Blocked by:&nbsp;</b>
                         <table class="pressureTable">
-                            [% FOREACH l IN m.value.capacityLimits %]
+                            [% FOREACH p IN m.value.capacityLimits.pairs; l = p.value %]
                                 <tr><td><b>[% l.label | html %]:</b></td><td><tt>[% render_limit_number(l.unit, l.value) %]</tt></td><td>[% l.op | html %]</td><td><tt>[% render_limit_number(l.unit, l.threshold) %]</tt></td></tr>
                             [% END %]
                         </table>
