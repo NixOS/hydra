@@ -171,27 +171,42 @@ pub struct Machine {
     /// Empty if and only if the machine has capacity.
     ///
     /// The key is the name of the limit being hit, and the value is information about that limit.
-    capacity_limits: BTreeMap<&'static str, LimitReading>,
+    capacity_limits: CapacityLimits,
 }
 
-#[derive(Debug, Clone, Copy, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LimitReading {
+/// Serializes each reading with the details the machine status page needs to
+/// render it, which come from the key.
+#[derive(Debug)]
+pub struct CapacityLimits(BTreeMap<crate::state::CapacityLimit, crate::state::LimitReading>);
+
+impl serde::Serialize for CapacityLimits {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(
+            self.0
+                .iter()
+                .map(|(&limit, &reading)| (limit, LabeledReading::new(limit, reading))),
+        )
+    }
+}
+
+/// Only built while serializing [`CapacityLimits`], from a key and its value,
+/// so the details always match the key.
+#[derive(serde::Serialize)]
+struct LabeledReading {
     label: &'static str,
     unit: &'static str,
     op: &'static str,
-    value: f64,
-    threshold: f64,
+    #[serde(flatten)]
+    reading: crate::state::LimitReading,
 }
 
-impl From<crate::state::LimitReading> for LimitReading {
-    fn from(r: crate::state::LimitReading) -> Self {
+impl LabeledReading {
+    fn new(limit: crate::state::CapacityLimit, reading: crate::state::LimitReading) -> Self {
         Self {
-            label: r.limit.label(),
-            unit: r.limit.unit(),
-            op: r.limit.op().as_str(),
-            value: r.value,
-            threshold: r.threshold,
+            label: limit.label(),
+            unit: limit.unit(),
+            op: limit.op().as_str(),
+            reading,
         }
     }
 }
@@ -204,10 +219,7 @@ impl Machine {
         free_fn: crate::config::MachineFreeFn,
     ) -> Self {
         let jobs = { item.jobs.read().iter().map(|j| j.path.clone()).collect() };
-        let capacity_limits: BTreeMap<_, LimitReading> = item
-            .reached_limits(free_fn)
-            .map(|r| (r.limit.as_str(), r.into()))
-            .collect();
+        let capacity_limits = CapacityLimits(item.reached_limits(free_fn).collect());
         let time = jiff::Timestamp::now();
         Self {
             systems: item.systems.clone(),
@@ -236,5 +248,37 @@ impl Machine {
             jobs,
             capacity_limits,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{CapacityLimit, LimitReading};
+
+    #[test]
+    fn test_capacity_limits_json() {
+        let limits = CapacityLimits(
+            [(
+                CapacityLimit::MaxJobs,
+                LimitReading {
+                    value: 2.0,
+                    threshold: 2.0,
+                },
+            )]
+            .into(),
+        );
+        assert_eq!(
+            serde_json::to_value(&limits).unwrap(),
+            serde_json::json!({
+                "max_jobs": {
+                    "label": "Running jobs",
+                    "unit": "count",
+                    "op": ">=",
+                    "value": 2.0,
+                    "threshold": 2.0,
+                },
+            }),
+        );
     }
 }

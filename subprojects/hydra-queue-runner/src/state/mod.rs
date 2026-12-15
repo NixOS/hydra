@@ -117,7 +117,8 @@ use harmonia_store_path::StorePath;
 use hydra_programs::Program as _;
 pub use jobset::{Jobset, JobsetID, Jobsets};
 pub use machine::{
-    LimitReading, Machine, Message as MachineMessage, Pressure, Stats as MachineStats,
+    CapacityLimit, LimitReading, Machine, Message as MachineMessage, Pressure,
+    Stats as MachineStats,
 };
 pub use queue::{BuildQueueStats, Queues};
 pub use step::{Step, Steps};

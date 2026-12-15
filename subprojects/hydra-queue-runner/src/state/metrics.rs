@@ -1168,11 +1168,12 @@ impl PromMetrics {
                     .with_label_values(&[hostname, limit.as_str()])
                     .set(0);
             }
-            for reading in machine.limit_readings(free_fn) {
-                let labels = &[hostname, reading.limit.as_str()];
+            for (limit, checked) in machine.limit_readings(free_fn) {
+                let reading = checked.reading;
+                let labels = &[hostname, limit.as_str()];
                 self.machine_capacity_limit_reached
                     .with_label_values(labels)
-                    .set(i64::from(reading.is_reached()));
+                    .set(i64::from(checked.is_reached(limit)));
                 self.machine_capacity_limit_value
                     .with_label_values(labels)
                     .set(reading.value);

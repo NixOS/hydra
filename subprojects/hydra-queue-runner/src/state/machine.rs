@@ -568,7 +568,7 @@ impl Message {
 }
 
 /// A reason the scheduler treats a machine as full and gives it no new jobs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CapacityLimit {
     BuildDirSpace,
     StoreSpace,
@@ -666,6 +666,14 @@ impl CapacityLimit {
     }
 }
 
+/// Serializes as [`CapacityLimit::as_str`], so JSON keys match the Prometheus
+/// `limit` label.
+impl serde::Serialize for CapacityLimit {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LimitOp {
     Lt,
@@ -697,20 +705,37 @@ fn has_cpu_psi(pressure: Option<&PressureState>) -> bool {
     pressure.is_some_and(|p| p.cpu_some.is_some())
 }
 
-#[derive(Debug, Clone, Copy)]
+/// Current value and threshold of some [`CapacityLimit`].
+#[derive(Debug, Clone, Copy, serde::Serialize)]
 pub struct LimitReading {
-    pub limit: CapacityLimit,
     pub value: f64,
     pub threshold: f64,
+}
+
+impl LimitReading {
+    /// True if the value is past the threshold of `limit`, whether or not the
+    /// scheduler checks it.
+    #[must_use]
+    pub fn is_past_threshold(&self, limit: CapacityLimit) -> bool {
+        limit.op().holds(self.value, self.threshold)
+    }
+}
+
+/// A reading together with whether the scheduler checks its limit. Kept apart
+/// from [`LimitReading`] so that readings of reached limits, which are always
+/// checked, carry no `checked` flag at all.
+#[derive(Debug, Clone, Copy)]
+pub struct CheckedReading {
+    pub reading: LimitReading,
     /// Whether the scheduler checks this limit, see [`CapacityLimit::is_checked`]
     pub checked: bool,
 }
 
-impl LimitReading {
-    /// True if the scheduler checks the limit and the value is past the threshold.
+impl CheckedReading {
+    /// True if the scheduler checks `limit` and the value is past its threshold.
     #[must_use]
-    pub fn is_reached(&self) -> bool {
-        self.checked && self.limit.op().holds(self.value, self.threshold)
+    pub fn is_reached(&self, limit: CapacityLimit) -> bool {
+        self.checked && self.reading.is_past_threshold(limit)
     }
 }
 
@@ -908,24 +933,32 @@ impl Machine {
 
     /// Readings of all limits, including ones `free_fn` doesn't check. Skips
     /// limits without data or threshold.
-    pub fn limit_readings(&self, free_fn: MachineFreeFn) -> impl Iterator<Item = LimitReading> {
+    pub fn limit_readings(
+        &self,
+        free_fn: MachineFreeFn,
+    ) -> impl Iterator<Item = (CapacityLimit, CheckedReading)> {
         let pressure = self.stats.pressure.load();
         let has_cpu_psi = has_cpu_psi(pressure.as_deref());
         CapacityLimit::ALL.into_iter().filter_map(move |limit| {
             let (value, threshold) = self.limit_value(limit, pressure.as_deref())?;
-            Some(LimitReading {
+            Some((
                 limit,
-                value,
-                threshold,
-                checked: limit.is_checked(free_fn, has_cpu_psi),
-            })
+                CheckedReading {
+                    reading: LimitReading { value, threshold },
+                    checked: limit.is_checked(free_fn, has_cpu_psi),
+                },
+            ))
         })
     }
 
     /// Limits that currently block new jobs under `free_fn`.
-    pub fn reached_limits(&self, free_fn: MachineFreeFn) -> impl Iterator<Item = LimitReading> {
+    pub fn reached_limits(
+        &self,
+        free_fn: MachineFreeFn,
+    ) -> impl Iterator<Item = (CapacityLimit, LimitReading)> {
         self.limit_readings(free_fn)
-            .filter(LimitReading::is_reached)
+            .filter(|(limit, r)| r.is_reached(*limit))
+            .map(|(limit, r)| (limit, r.reading))
     }
 
     /// Same answer as `reached_limits` being empty, but cheaper: the scheduler
@@ -1254,7 +1287,7 @@ mod tests {
     }
 
     fn reached(m: &Machine, free_fn: MachineFreeFn) -> Vec<CapacityLimit> {
-        m.reached_limits(free_fn).map(|r| r.limit).collect()
+        m.reached_limits(free_fn).map(|(limit, _)| limit).collect()
     }
 
     #[test]
@@ -1333,9 +1366,9 @@ mod tests {
         let m = machine("busy", 2, 2);
         m.stats.load1.store(5.0, Ordering::Relaxed);
         let readings: Vec<_> = m.limit_readings(MachineFreeFn::Dynamic).collect();
-        let max_jobs = readings
+        let (_, max_jobs) = readings
             .iter()
-            .find(|r| r.limit == CapacityLimit::MaxJobs)
+            .find(|(limit, _)| *limit == CapacityLimit::MaxJobs)
             .unwrap();
         assert!(!max_jobs.checked);
         assert_eq!(reached(&m, MachineFreeFn::Dynamic), [CapacityLimit::Load1]);
