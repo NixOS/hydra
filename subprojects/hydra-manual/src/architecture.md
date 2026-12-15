@@ -140,24 +140,50 @@ graph BT
 
 ## Source layout
 
-The repository is organized into subprojects:
+The repository is organized into subprojects, under `subprojects/`.
+Meson [subprojects](https://mesonbuild.com/Subprojects.html) are used for most things, such as the Perl, the web application's static files and the manual.
+Cargo's notion of a [workspace](https://doc.rust-lang.org/cargo/reference/workspaces.html) plays a similar role to Meson's notion of a project with subprojects, and so we use the same layout for Cargo crates, too.
+
+### Main Perl
 
 - [`subprojects/hydra/`](https://github.com/NixOS/hydra/tree/master/subprojects/hydra)
   — the Perl/Catalyst web application, evaluator scripts, SQL schema, and plugins, plus `wrappers.nix`, which wraps the scripts for each program
-- [`subprojects/hydra-queue-runner/`](https://github.com/NixOS/hydra/tree/master/subprojects/hydra-queue-runner)
-  — the Rust queue runner
-- [`subprojects/hydra-builder/`](https://github.com/NixOS/hydra/tree/master/subprojects/hydra-builder)
-  — the Rust build agent
-- [`subprojects/hydra-ad-hoc/`](https://github.com/NixOS/hydra/tree/master/subprojects/hydra-ad-hoc)
-  — the optional, experimental Rust nix-daemon-protocol endpoint for ad hoc builds
-- [`subprojects/crates/`](https://github.com/NixOS/hydra/tree/master/subprojects/crates)
-  — shared Rust libraries
-- [`subprojects/proto/`](https://github.com/NixOS/hydra/tree/master/subprojects/proto)
-  — Protocol Buffer `.proto` source files (compiled by the `proto` crate's build script)
 - [`subprojects/nix-perl/`](https://github.com/NixOS/hydra/tree/master/subprojects/nix-perl)
   — Perl bindings to the Nix store API
+
+### Rust services and libraries
+
+- [`subprojects/hydra-evaluator/`](https://github.com/NixOS/hydra/tree/master/subprojects/hydra-evaluator)
+  — the evaluator
+- [`subprojects/hydra-queue-runner/`](https://github.com/NixOS/hydra/tree/master/subprojects/hydra-queue-runner)
+  — the queue runner
+- [`subprojects/hydra-builder/`](https://github.com/NixOS/hydra/tree/master/subprojects/hydra-builder)
+  — the build agent
+- [`subprojects/hydra-ws/`](https://github.com/NixOS/hydra/tree/master/subprojects/hydra-ws)
+  — the WebSocket service for live build logs
+- [`subprojects/hydra-ad-hoc/`](https://github.com/NixOS/hydra/tree/master/subprojects/hydra-ad-hoc)
+  — the optional, experimental nix-daemon-protocol endpoint for ad hoc builds
+- [`subprojects/crates/`](https://github.com/NixOS/hydra/tree/master/subprojects/crates)
+  — libraries they share
+
+### Data
+
+- [`subprojects/hydra-static/`](https://github.com/NixOS/hydra/tree/master/subprojects/hydra-static)
+  — the web application's static files
+- [`subprojects/proto/`](https://github.com/NixOS/hydra/tree/master/subprojects/proto)
+  — Protocol Buffer `.proto` source files (compiled by the `proto` crate's build script)
+
+### Testing and linting
+
 - [`subprojects/hydra-tests/`](https://github.com/NixOS/hydra/tree/master/subprojects/hydra-tests)
-  — integration test suite (Perl, using `Test::More`)
+  — integration test suite (Perl, using `Test2::V0`, run by `yath`)
+- [`subprojects/hydra-perl-linters/`](https://github.com/NixOS/hydra/tree/master/subprojects/hydra-perl-linters)
+  — Hydra's own perlcritic policies, and their tests
+- [`subprojects/run-perl-linters/`](https://github.com/NixOS/hydra/tree/master/subprojects/run-perl-linters)
+  — actually runs the policies from `hydra-perl-linters` over all of Hydra's Perl
+
+### Documentation
+
 - [`subprojects/hydra-manual/`](https://github.com/NixOS/hydra/tree/master/subprojects/hydra-manual)
   — this manual (mdbook)
 

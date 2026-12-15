@@ -1,0 +1,6 @@
+option(
+  'tests',
+  type : 'feature',
+  value : 'auto',
+  description : 'run the tests of the policies, which need yath',
+)
