@@ -56,7 +56,13 @@ __PACKAGE__->config(
     'Plugin::PrometheusTiny' => {
         include_action_labels => 1,
     },
+    # The static files are their own package, `hydra-static`, rather than
+    # under `HYDRA_HOME`. `HYDRA_STATIC_ROOT` is the directory holding
+    # `static/`, as `/static` is served out of it.
     'Plugin::Static::Simple' => {
+        include_path => [
+            $ENV{HYDRA_STATIC_ROOT} // die "HYDRA_STATIC_ROOT is not set\n"
+        ],
         send_etag => 1,
         expires => 3600
     },

@@ -22,6 +22,7 @@ exe_path = [
 if meson.is_subproject()
   hydra_source_root = meson.global_source_root()
   hydra_home = hydra_source_root / 'subprojects' / 'hydra'
+  hydra_static_root = hydra_source_root / 'subprojects' / 'hydra-static'
   hydra_perl5lib = hydra_home / 'lib'
   exe_path += hydra_home / 'script'
 
@@ -48,6 +49,7 @@ else
   hydra_fetch_input = find_program('hydra-fetch-input')
 
   hydra_home = get_option('hydra_home')
+  hydra_static_root = get_option('hydra_static_root')
   hydra_perl5lib = hydra_home / 'lib'
 
   exe_path += fs.parent(hydra_queue_runner.full_path())
@@ -61,6 +63,7 @@ endif
 testenv = environment(
   {
     'HYDRA_HOME': hydra_home,
+    'HYDRA_STATIC_ROOT': hydra_static_root,
     'PGHOST': '/tmp',
     'PYTHONPATH': '',
 

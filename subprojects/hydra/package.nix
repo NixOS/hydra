@@ -15,7 +15,6 @@
   ninja,
   nukeReferences,
 
-  unzip,
   perl,
 }:
 
@@ -143,7 +142,6 @@ stdenv.mkDerivation (finalAttrs: {
     ninja
     nukeReferences
     perl
-    unzip
   ]
   ++ perlDeps;
 
@@ -159,7 +157,7 @@ stdenv.mkDerivation (finalAttrs: {
 
   dontStrip = true;
 
-  meta.description = "Hydra's Perl code and web assets, unwrapped, on ${stdenv.system}";
+  meta.description = "Hydra's Perl code and templates, unwrapped, on ${stdenv.system}";
   passthru = {
     inherit perlDeps;
     nix = nixComponents.nix-cli;
