@@ -47,7 +47,7 @@ self': {
     inherit nixComponents;
   };
   hydra-manual = self'.callPackage ../subprojects/hydra-manual/package.nix { };
-  hydra-linters = self'.callPackage ../subprojects/hydra-linters/package.nix { };
+  hydra-perl-linters = self'.callPackage ../subprojects/hydra-perl-linters/package.nix { };
   inherit (self'.rustWorkspace)
     hydra-queue-runner
     hydra-builder

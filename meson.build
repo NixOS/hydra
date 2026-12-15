@@ -13,7 +13,7 @@ project('hydra-dev-shell', 'cpp',
 
 subproject('hydra')
 subproject('hydra-static')
-subproject('hydra-linters')
+subproject('hydra-perl-linters')
 subproject('hydra-manual')
 subproject('nix-perl')
 
@@ -46,3 +46,4 @@ rust_build = custom_target(
 )
 
 subproject('hydra-tests')
+subproject('run-perl-linters')

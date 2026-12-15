@@ -33,7 +33,7 @@ The Hydra interface will be available on port 63333, with an admin user named "a
 You can run just the Hydra web server in your source tree as follows:
 
 ```console
-$ ./src/script/hydra-server
+$ ./subprojects/hydra/script/hydra-server
 ```
 
 You can run Hydra's test suite with the following:
@@ -44,14 +44,29 @@ $ meson test
 $ YATH_JOB_COUNT=$NIX_BUILD_CORES meson test
 ```
 
-To run individual tests:
+Besides the test suite, `meson test` will run other smaller test suites too:
+
+- Lint the entire Perl codebase using [`Perl::Critic`](https://metacpan.org/pod/Perl::Critic), as configured by `.perlcriticrc`, from `subprojects/run-perl-linters`.
+  ```console
+  $ meson test run-perl-linters:perlcritic
+  ```
+
+- The tests of Hydra's own policies, in `subprojects/hydra-perl-linters`.
+  ```console
+  $ meson test hydra-perl-linters:policies
+  ```
+
+CI also runs these same tests via the same Meson `test(...)` calls, in the per-component builds, and for the lint in the flake check `checks.<system>.perlcritic`.
+
+To run individual tests, give them relative to `subprojects/hydra-tests`.
+Running them through `meson test` sets up the environment they need, such as `PATH` and `HYDRA_HOME`:
 
 ```console
 # Run a specific test file
-$ PERL5LIB=t/lib:$PERL5LIB perl t/test.pl t/Hydra/Controller/API/checks.t
+$ meson test --test-args=Hydra/Controller/API/checks.t hydra-tests:testsuite
 
 # Run all tests in a directory
-$ PERL5LIB=t/lib:$PERL5LIB perl t/test.pl t/Hydra/Controller/API/
+$ meson test --test-args=Hydra/Controller/API/ hydra-tests:testsuite
 ```
 
 **Warning**: Currently, the tests can fail if run with high parallelism [due to an issue in `Test::PostgreSQL`](https://github.com/TJC/Test-postgresql/issues/40) causing database ports to collide.

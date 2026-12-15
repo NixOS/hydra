@@ -134,12 +134,12 @@ $ nix develop
 $ meson test -C build
 ```
 
-You can run a single Perl test with:
+You can run a single Perl test, given relative to `subprojects/hydra-tests`, with:
 
 ```
 $ nix develop
 $ cd build
-$ meson test --test-args=../t/Hydra/Event.t testsuite
+$ meson test --test-args=Hydra/Event.t hydra-tests:testsuite
 ```
 
 And run just perlcritic with:
@@ -147,7 +147,7 @@ And run just perlcritic with:
 ```
 $ nix develop
 $ cd build
-$ meson test perlcritic
+$ meson test run-perl-linters:perlcritic
 ```
 
 And run the Rust tests with:

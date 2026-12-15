@@ -143,7 +143,7 @@
             hydra-evaluator-helpers
             hydra-tests
             hydra-manual
-            hydra-linters
+            hydra-perl-linters
             hydra-queue-runner
             hydra-builder
             hydra-ad-hoc
@@ -158,7 +158,7 @@
 
         manual = forEachSystem (system: packages.${system}.hydra-manual);
 
-        linters = forEachSystem (system: packages.${system}.hydra-linters);
+        linters = forEachSystem (system: packages.${system}.hydra-perl-linters);
 
         queueRunner = forEachSystem (system: packages.${system}.hydra-queue-runner);
 
@@ -207,6 +207,9 @@
           dbix-up-to-date = pkgs.callPackage ./packaging/check-dbix-up-to-date.nix {
             inherit (packages.${system}) hydra;
           };
+          perlcritic = pkgs.callPackage ./packaging/check-perlcritic.nix {
+            inherit (packages.${system}) hydra-perl-linters;
+          };
           formatter = (treefmtEval system).config.build.check self;
           dependency-diagram = pkgs.callPackage ./packaging/check-dependency-diagram.nix {
             src = self;
@@ -252,7 +255,7 @@
               hydra-evaluator-helpers
               hydra-tests
               hydra-manual
-              hydra-linters
+              hydra-perl-linters
               hydra-queue-runner
               hydra-builder
               hydra-evaluator

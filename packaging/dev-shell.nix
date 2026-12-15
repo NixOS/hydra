@@ -8,7 +8,7 @@
   hydra-evaluator-helpers,
   hydra-tests,
   hydra-manual,
-  hydra-linters,
+  hydra-perl-linters,
   hydra-queue-runner,
   hydra-builder,
   hydra-ad-hoc,
@@ -68,7 +68,7 @@ let
     hydra-evaluator-helpers
     hydra-tests
     hydra-manual
-    hydra-linters
+    hydra-perl-linters
     hydra-queue-runner
     hydra-builder
     hydra-ad-hoc
