@@ -34,16 +34,16 @@
     "nix": {
       "flake": false,
       "locked": {
-        "lastModified": 1796921371,
-        "narHash": "sha256-/pvayn32rULNpruDH8GKdEjosBY59t3rVgxJZPLGCbc=",
+        "lastModified": 1797188363,
+        "narHash": "sha256-CjvipPJ0aDtROtG9A9M/hKnP13+ZJCgei31KsIwUMN4=",
         "owner": "NixOS",
         "repo": "nix",
-        "rev": "578fee07e4a699ec8db3d8896f985302ae47d87b",
+        "rev": "0b61cd2e80319adff5ff233b1dd0149424b5440c",
         "type": "github"
       },
       "original": {
         "owner": "NixOS",
-        "ref": "2.35-maintenance",
+        "ref": "2.36-maintenance",
         "repo": "nix",
         "type": "github"
       }
@@ -51,16 +51,16 @@
     "nix-eval-jobs": {
       "flake": false,
       "locked": {
-        "lastModified": 1789638029,
-        "narHash": "sha256-t1FbcjvTWQ1WO3hJNKN+viNXuz4BX9Pte5K4F+IJLDk=",
+        "lastModified": 1797236212,
+        "narHash": "sha256-hagMdrmYvx2TunYM5u53o11/M2CYVV59BIThROt62Lo=",
         "owner": "NixOS",
         "repo": "nix-eval-jobs",
-        "rev": "9f1553afabd95f9f59951f5c946e86005af7196a",
+        "rev": "f0ca8d0e720cfda6960d4b7ea9d369a8be5cbb73",
         "type": "github"
       },
       "original": {
         "owner": "NixOS",
-        "ref": "v2.35.4",
+        "ref": "v2.36.0",
         "repo": "nix-eval-jobs",
         "type": "github"
       }
