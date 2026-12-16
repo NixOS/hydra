@@ -139,8 +139,8 @@ in
             };
             roots_dir = mkOption {
               type = types.path;
-              default = webCfg.gcRootsDir;
-              defaultText = literalExpression "config.services.hydra-dev.gcRootsDir";
+              default = webCfg.settings.gc_roots_dir;
+              defaultText = literalExpression "config.services.hydra-dev.settings.gc_roots_dir";
               description = ''
                 Where to root the evaluated derivations.
                 It must be the directory `hydra-update-gc-roots` tidies.

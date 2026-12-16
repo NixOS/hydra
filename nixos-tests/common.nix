@@ -65,8 +65,10 @@ in
       ];
 
       services.hydra-dev.enable = true;
-      services.hydra-dev.hydraURL = "http://hydra.example.org";
-      services.hydra-dev.notificationSender = "admin@hydra.example.org";
+      services.hydra-dev.settings = {
+        base_uri = "http://hydra.example.org";
+        notification_sender = "admin@hydra.example.org";
+      };
 
       services.hydra-queue-runner-dev.enable = true;
       services.hydra-queue-runner-dev.grpc.address = "[::]";

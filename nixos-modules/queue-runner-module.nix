@@ -129,8 +129,11 @@ in
               type = lib.types.nullOr lib.types.path;
               # The module also works without the web app, hence `or`.
               default =
-                if config.services.hydra-dev.enable or false then config.services.hydra-dev.gcRootsDir else null;
-              defaultText = lib.literalExpression "if config.services.hydra-dev.enable then config.services.hydra-dev.gcRootsDir else null";
+                if config.services.hydra-dev.enable or false then
+                  config.services.hydra-dev.settings.gc_roots_dir
+                else
+                  null;
+              defaultText = lib.literalExpression "if config.services.hydra-dev.enable then config.services.hydra-dev.settings.gc_roots_dir else null";
             };
             maxRetries = lib.mkOption {
               description = "Number of maximum amount of retries for a build step.";

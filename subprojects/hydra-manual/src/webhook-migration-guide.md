@@ -42,8 +42,10 @@ Then update your NixOS configuration to include the webhook configuration:
 {
   services.hydra-dev = {
     enable = true;
-    hydraURL = "https://hydra.example.com";
-    notificationSender = "hydra@example.com";
+    settings = {
+      base_uri = "https://hydra.example.com";
+      notification_sender = "hydra@example.com";
+    };
 
     extraConfig = ''
       <webhooks>
