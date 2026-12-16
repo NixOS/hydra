@@ -3482,37 +3482,41 @@ impl State {
     #[tracing::instrument(skip(self, build), fields(build_id=build.id), err)]
     async fn handle_cached_build(&self, build: Arc<Build>) -> Result<(), StateError> {
         let res = self.get_build_output_cached(&build.drv_path).await?;
-        self.mark_build_cached(&build, &res).await
+        self.mark_builds_cached(std::slice::from_ref(&build), &res)
+            .await
     }
 
-    /// Record `build` as a cached success with `output`.
-    async fn mark_build_cached(
+    /// Record `builds` as cached successes with `output`, in one transaction.
+    async fn mark_builds_cached(
         &self,
-        build: &Arc<Build>,
+        builds: &[Arc<Build>],
         output: &BuildOutput,
     ) -> Result<(), StateError> {
-        tracing::info!("marking build {} as succeeded (cached)", build.id);
+        for b in builds {
+            tracing::info!("marking build {} as succeeded (cached)", b.id);
+        }
         let now = jiff::Timestamp::now().as_second();
-        crate::utils::with_serialization_retry("handle_cached_build", || async {
+        crate::utils::with_serialization_retry("mark_builds_cached", || async {
             let mut db = self.db.get().await?;
             let mut tx = db.begin_transaction().await?;
-
-            tx.mark_succeeded_build(
-                get_mark_build_sccuess_data(build, output),
-                true,
-                now,
-                now,
-                self.connector.store_dir(),
-            )
-            .await?;
-
-            tx.notify_build_finished(build.id, &[]).await?;
+            for b in builds {
+                tx.mark_succeeded_build(
+                    get_mark_build_sccuess_data(b, output),
+                    true,
+                    now,
+                    now,
+                    self.connector.store_dir(),
+                )
+                .await?;
+                tx.notify_build_finished(b.id, &[]).await?;
+            }
             Ok(tx.commit().await?)
         })
         .await?;
-        self.metrics.nr_builds_done.inc();
-        build.set_finished_in_db(true);
-
+        for b in builds {
+            self.metrics.nr_builds_done.inc();
+            b.set_finished_in_db(true);
+        }
         Ok(())
     }
 
