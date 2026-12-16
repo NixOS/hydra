@@ -27,6 +27,48 @@ fn now_epoch() -> i64 {
         .unwrap_or(i64::MAX)
 }
 
+/// Renames the old `narinfo_presence` table, whose expiry was always seen time
+/// plus 60 days, to `narinfo_seen`. If `narinfo_seen` already has rows, the host
+/// migrated before, so the old table is dropped instead. Copying the rows took
+/// minutes for 28M rows and ran past systemd's start timeout.
+async fn migrate_presence_table(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
+    // Hold the write lock from the checks through the commit.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let has_old: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'narinfo_presence')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !has_old {
+        return Ok(());
+    }
+    let seen_populated: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM narinfo_seen)")
+        .fetch_one(&mut *tx)
+        .await?;
+
+    tracing::info!("migrating presence cache table narinfo_presence");
+    let start = std::time::Instant::now();
+    let sql = if seen_populated {
+        "DROP TABLE narinfo_presence;"
+    } else {
+        "DROP TABLE narinfo_seen;
+         ALTER TABLE narinfo_presence RENAME TO narinfo_seen;
+         ALTER TABLE narinfo_seen RENAME COLUMN expiry TO seen_at;
+         UPDATE narinfo_seen SET seen_at = seen_at - 60 * 24 * 60 * 60;"
+    };
+    sqlx::query(sql).execute(&mut *tx).await?;
+    tx.commit().await?;
+    // Shrink the WAL, which the rewrite grows to about the table's size.
+    if let Err(e) = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(pool)
+        .await
+    {
+        tracing::warn!("presence cache WAL truncate failed: {e}");
+    }
+    tracing::info!("presence cache migrated in {:?}", start.elapsed());
+    Ok(())
+}
+
 impl PresenceCache {
     pub(crate) async fn open(path: &std::path::Path, ttl: Duration) -> Result<Self, sqlx::Error> {
         if let Some(parent) = path.parent() {
@@ -52,6 +94,7 @@ impl PresenceCache {
         sqlx::query(include_str!("presence_cache.sql"))
             .execute(&pool)
             .await?;
+        migrate_presence_table(&pool).await?;
         Ok(Self {
             pool,
             ttl_secs: i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX),
@@ -132,38 +175,115 @@ mod tests {
         assert!(short.is_present("abc").await);
     }
 
-    #[tokio::test]
-    async fn migrates_old_table() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("presence.db");
+    const OLD_TABLE: &str =
+        "CREATE TABLE narinfo_presence (hash TEXT PRIMARY KEY, expiry INTEGER NOT NULL);";
+    const NEW_TABLE: &str =
+        "CREATE TABLE narinfo_seen (hash TEXT PRIMARY KEY, seen_at INTEGER NOT NULL);";
+    const DAY: i64 = 24 * 60 * 60;
 
+    async fn seed(path: &std::path::Path, sql: String) {
         let opts = SqliteConnectOptions::new()
-            .filename(&path)
+            .filename(path)
             .create_if_missing(true);
-        let old = sqlx::SqlitePool::connect_with(opts).await.unwrap();
-        sqlx::query(
-            "CREATE TABLE narinfo_presence (hash TEXT PRIMARY KEY, expiry INTEGER NOT NULL)",
-        )
-        .execute(&old)
-        .await
-        .unwrap();
-        // Recorded a day ago with the old fixed 60 day TTL.
-        let expiry = now_epoch() + 59 * 24 * 60 * 60;
-        sqlx::query("INSERT INTO narinfo_presence VALUES ('abc', ?)")
-            .bind(expiry)
-            .execute(&old)
+        let pool = sqlx::SqlitePool::connect_with(opts).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&pool)
             .await
             .unwrap();
-        old.close().await;
+        pool.close().await;
+    }
+
+    async fn tables(cache: &PresenceCache) -> Vec<String> {
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .fetch_all(&cache.pool)
+            .await
+            .unwrap()
+    }
+
+    /// Written a day ago with the old fixed 60 day TTL.
+    fn old_row(hash: &str) -> String {
+        let expiry = now_epoch() - DAY + 60 * DAY;
+        format!("INSERT INTO narinfo_presence VALUES ('{hash}', {expiry});")
+    }
+
+    #[tokio::test]
+    async fn migrates_when_not_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("presence.db");
+        seed(&path, format!("{OLD_TABLE}{}", old_row("abc"))).await;
 
         let cache = PresenceCache::open(&path, Duration::from_hours(48))
             .await
             .unwrap();
+        assert_eq!(tables(&cache).await, ["narinfo_seen"]);
         assert!(cache.is_present("abc").await);
         let cache = PresenceCache::open(&path, Duration::from_hours(12))
             .await
             .unwrap();
         assert!(!cache.is_present("abc").await);
+    }
+
+    #[tokio::test]
+    async fn migrates_after_interrupted_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("presence.db");
+        // Left behind by the killed copy-based migration.
+        seed(&path, format!("{OLD_TABLE}{NEW_TABLE}{}", old_row("abc"))).await;
+
+        let cache = PresenceCache::open(&path, Duration::from_hours(48))
+            .await
+            .unwrap();
+        assert_eq!(tables(&cache).await, ["narinfo_seen"]);
+        assert!(cache.is_present("abc").await);
+        let cache = PresenceCache::open(&path, Duration::from_hours(12))
+            .await
+            .unwrap();
+        assert!(!cache.is_present("abc").await);
+    }
+
+    #[tokio::test]
+    async fn keeps_finished_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("presence.db");
+        let seen_at = now_epoch() - DAY;
+        seed(
+            &path,
+            format!("{NEW_TABLE}INSERT INTO narinfo_seen VALUES ('abc', {seen_at});"),
+        )
+        .await;
+
+        let cache = PresenceCache::open(&path, Duration::from_hours(48))
+            .await
+            .unwrap();
+        assert_eq!(tables(&cache).await, ["narinfo_seen"]);
+        assert!(cache.is_present("abc").await);
+        let cache = PresenceCache::open(&path, Duration::from_hours(12))
+            .await
+            .unwrap();
+        assert!(!cache.is_present("abc").await);
+    }
+
+    #[tokio::test]
+    async fn keeps_finished_migration_over_recreated_old_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("presence.db");
+        // A rollback to a version before `narinfo_seen` recreated the old table.
+        let seen_at = now_epoch() - DAY;
+        seed(
+            &path,
+            format!(
+                "{NEW_TABLE}INSERT INTO narinfo_seen VALUES ('abc', {seen_at});{OLD_TABLE}{}",
+                old_row("def")
+            ),
+        )
+        .await;
+
+        let cache = PresenceCache::open(&path, Duration::from_hours(48))
+            .await
+            .unwrap();
+        assert_eq!(tables(&cache).await, ["narinfo_seen"]);
+        assert!(cache.is_present("abc").await);
+        assert!(!cache.is_present("def").await);
     }
 
     #[tokio::test]
