@@ -23,7 +23,9 @@ opentelemetry = { workspace = true, optional = true }
 opentelemetry-http = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, optional = true, features = [
     "grpc-tonic",
-    "tls-ring",
+    "http-proto",
+    "http-json",
+    "tls-aws-lc",
     "tls-roots",
 ] }
 opentelemetry-resource-detectors = { workspace = true, optional = true }
