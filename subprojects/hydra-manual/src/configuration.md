@@ -119,7 +119,7 @@ base_uri example.com
 ```
 
 `base_uri` should be your hydra servers proxied URL.
-If you are using Hydra nixos module then setting `hydraURL` option should be enough.
+If you are using Hydra nixos module then setting `settings.base_uri` option should be enough.
 
 You also need to configure your reverse proxy to pass `X-Request-Base` to hydra, with the same value as `base_uri`.
 This also covers the case of serving Hydra with a prefix path, as in [http://example.com/hydra]().

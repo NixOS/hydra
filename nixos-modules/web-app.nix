@@ -50,11 +50,44 @@ in
     (mkRemovedOptionModule [ "services" "hydra-dev" "extraConfig" ]
       "The module writes hydra.json now, so there is nowhere to put a block of Apache-style configuration. Use `services.hydra-dev.settings`, which is the same settings as structured Nix, and `services.hydra-dev.includes` for the secrets that used to need an `Include` directive."
     )
+    (mkRenamedOptionModule
+      [ "services" "hydra-dev" "using_frontend_proxy" ]
+      [ "services" "hydra-dev" "settings" "using_frontend_proxy" ]
+    )
+    (mkRenamedOptionModule
+      [ "services" "hydra-dev" "hydraURL" ]
+      [ "services" "hydra-dev" "settings" "base_uri" ]
+    )
+    (mkRenamedOptionModule
+      [ "services" "hydra-dev" "notificationSender" ]
+      [ "services" "hydra-dev" "settings" "notification_sender" ]
+    )
+    (mkRenamedOptionModule
+      [ "services" "hydra-dev" "compress_num_threads" ]
+      [ "services" "hydra-dev" "settings" "compress_num_threads" ]
+    )
+    (mkRenamedOptionModule
+      [ "services" "hydra-dev" "gcRootsDir" ]
+      [ "services" "hydra-dev" "settings" "gc_roots_dir" ]
+    )
+    (mkRenamedOptionModule
+      [ "services" "hydra-dev" "useSubstitutes" ]
+      [ "services" "hydra-dev" "settings" "use-substitutes" ]
+    )
+    (mkRenamedOptionModule
+      [ "services" "hydra-dev" "tracker" ]
+      [ "services" "hydra-dev" "settings" "tracker" ]
+    )
+    (mkRenamedOptionModule
+      [ "services" "hydra-dev" "logo" ]
+      [ "services" "hydra-dev" "settings" "hydra_logo" ]
+    )
   ];
+
   ###### interface
   options = {
 
-    services.hydra-dev = rec {
+    services.hydra-dev = {
 
       enable = mkOption {
         type = types.bool;
@@ -84,13 +117,6 @@ in
         description = "The Hydra package.";
       };
 
-      hydraURL = mkOption {
-        type = types.str;
-        description = ''
-          The base URL for the Hydra webserver instance. Used for links in emails.
-        '';
-      };
-
       listenHost = mkOption {
         type = types.str;
         default = "*";
@@ -106,13 +132,6 @@ in
         default = 3000;
         description = ''
           TCP port the web server should listen to.
-        '';
-      };
-
-      notificationSender = mkOption {
-        type = types.str;
-        description = ''
-          Sender email address used for email notifications.
         '';
       };
 
@@ -136,22 +155,6 @@ in
         '';
       };
 
-      tracker = mkOption {
-        type = types.str;
-        default = "";
-        description = ''
-          Piece of HTML that is included on all pages.
-        '';
-      };
-
-      logo = mkOption {
-        type = types.nullOr types.path;
-        default = null;
-        description = ''
-          Path to a file containing the logo of your Hydra instance.
-        '';
-      };
-
       debugServer = mkOption {
         type = types.bool;
         default = false;
@@ -159,12 +162,56 @@ in
       };
 
       settings = mkOption {
-        type = settingsFormat.type;
-        default = { };
-        example = {
-          max_servers = 25;
-          email_notifications.build = 1;
+        type = types.submodule {
+          freeformType = settingsFormat.type;
+          options = {
+            using_frontend_proxy = mkOption {
+              type = types.bool;
+              default = true;
+              apply = x: if x then 1 else 0;
+            };
+
+            base_uri = mkOption {
+              type = types.str;
+              example = "https://hydra.example.com";
+              description = ''
+                Base URL where the hydra web-app is served.
+              '';
+            };
+
+            compress_num_threads = mkOption {
+              type = types.ints.unsigned;
+              default = 0;
+              description = ''
+                How many threads used to compress when serving store paths.
+              '';
+            };
+
+            gc_roots_dir = mkOption {
+              type = types.path;
+              default = "/nix/var/nix/gcroots/hydra";
+              description = ''
+                Path that holds Hydra's garbage collection roots.
+              '';
+            };
+
+            use-substitutes = mkOption {
+              type = types.bool;
+              default = false;
+              description = ''
+                Whether to use binary caches for downloading store paths. Note that
+                binary substitutions trigger (a potentially large number of) additional
+                HTTP requests that slow down the queue monitor thread significantly.
+                Also, this Hydra instance will serve those downloaded store paths to
+                its users with its own signature attached as if it had built them
+                itself, so don't enable this feature unless your active binary caches
+                are absolute trustworthy.
+              '';
+              apply = x: if x then 1 else 0;
+            };
+          };
         };
+        default = { };
         description = ''
           Hydra configuration, written to `hydra.json`.
 
@@ -206,12 +253,6 @@ in
         '';
       };
 
-      gcRootsDir = mkOption {
-        type = types.path;
-        default = "/nix/var/nix/gcroots/hydra";
-        description = "Directory that holds Hydra garbage collector roots.";
-      };
-
       pluginPath = mkOption {
         type = types.listOf types.package;
         default = [ ];
@@ -224,22 +265,7 @@ in
           own `HYDRA_PROGRAM_*` variable, which Hydra's packaging sets.
         '';
       };
-
-      useSubstitutes = mkOption {
-        type = types.bool;
-        default = false;
-        description = ''
-          Whether to use binary caches for downloading store paths. Note that
-          binary substitutions trigger (a potentially large number of) additional
-          HTTP requests that slow down the queue monitor thread significantly.
-          Also, this Hydra instance will serve those downloaded store paths to
-          its users with its own signature attached as if it had built them
-          itself, so don't enable this feature unless your active binary caches
-          are absolute trustworthy.
-        '';
-      };
     };
-
   };
 
   ###### implementation
@@ -264,18 +290,6 @@ in
     services.postgresql.identMap = optionalString haveLocalDB ''
       hydra-users hydra-www hydra
     '';
-
-    services.hydra-dev.settings = {
-      using_frontend_proxy = 1;
-      base_uri = cfg.hydraURL;
-      notification_sender = cfg.notificationSender;
-      max_servers = 25;
-      compress_num_threads = 0;
-      gc_roots_dir = cfg.gcRootsDir;
-      use-substitutes = if cfg.useSubstitutes then 1 else 0;
-    }
-    // optionalAttrs (cfg.logo != null) { hydra_logo = cfg.logo; }
-    // optionalAttrs (cfg.tracker != "") { tracker = cfg.tracker; };
 
     environment.systemPackages = [ cfg.package ];
 

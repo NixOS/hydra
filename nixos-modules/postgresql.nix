@@ -22,7 +22,7 @@ in
 
     systemd.tmpfiles.rules = [
       "d ${baseDir} 0750 hydra hydra"
-      "d ${cfg.gcRootsDir} 2775 hydra hydra"
+      "d ${cfg.settings.gc_roots_dir} 2775 hydra hydra"
     ];
 
     users.groups.hydra = { };
@@ -65,24 +65,24 @@ in
           echo "create extension if not exists pg_trgm" | runuser -u ${config.services.postgresql.superUser} -- ${config.services.postgresql.package}/bin/psql hydra
         ''}
 
-        if [ ! -e ${cfg.gcRootsDir} ]; then
+        if [ ! -e ${cfg.settings.gc_roots_dir} ]; then
           # Move legacy roots directory.
           if [ -e /nix/var/nix/gcroots/per-user/hydra/hydra-roots ]; then
-            mv /nix/var/nix/gcroots/per-user/hydra/hydra-roots ${cfg.gcRootsDir}
+            mv /nix/var/nix/gcroots/per-user/hydra/hydra-roots ${cfg.settings.gc_roots_dir}
           fi
         fi
 
         # Move legacy hydra-www roots.
         if [ -e /nix/var/nix/gcroots/per-user/hydra-www/hydra-roots ]; then
           find /nix/var/nix/gcroots/per-user/hydra-www/hydra-roots/ -type f \
-            | xargs -r mv -f -t ${cfg.gcRootsDir}/
+            | xargs -r mv -f -t ${cfg.settings.gc_roots_dir}/
           rmdir /nix/var/nix/gcroots/per-user/hydra-www/hydra-roots
         fi
 
         # Move legacy hydra-queue-runner roots, which nothing tidied.
         if [ -e /nix/var/nix/gcroots/per-user/hydra-queue-runner/hydra-roots ]; then
           find /nix/var/nix/gcroots/per-user/hydra-queue-runner/hydra-roots/ -mindepth 1 -maxdepth 1 \
-            | xargs -r mv -f -t ${cfg.gcRootsDir}/
+            | xargs -r mv -f -t ${cfg.settings.gc_roots_dir}/
           rmdir /nix/var/nix/gcroots/per-user/hydra-queue-runner/hydra-roots
         fi
       '';

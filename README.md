@@ -18,9 +18,11 @@ The following configuration can be used for a simple setup that performs all bui
 {
   services.hydra = {
     enable = true;
-    hydraURL = "http://localhost:3000";
-    notificationSender = "hydra@localhost";
-    useSubstitutes = true;
+    settings = {
+      base_uri = "http://localhost:3000";
+      notification_sender = "hydra@localhost";
+      use-substitutes = true;
+    };
   };
 }
 ```
