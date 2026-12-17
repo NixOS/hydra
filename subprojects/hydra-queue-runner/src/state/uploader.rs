@@ -519,7 +519,10 @@ impl Uploader {
             tokio::task::yield_now().await;
             return;
         }
-        let message_ids = messages.iter().map(|m| m.id).collect::<Vec<_>>();
+        let message_ids = messages
+            .iter()
+            .map(|m| m.id)
+            .collect::<hashbrown::HashSet<_>>();
         {
             let mut current_tasks = self.current_tasks.write();
             current_tasks.extend(messages.iter().cloned());
@@ -547,7 +550,7 @@ impl Uploader {
 
         {
             let mut current_tasks = self.current_tasks.write();
-            current_tasks.retain(|v| message_ids.contains(&v.id));
+            current_tasks.retain(|v| !message_ids.contains(&v.id));
         }
         let _ = self.save_state().await;
     }
