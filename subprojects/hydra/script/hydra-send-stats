@@ -96,7 +96,10 @@ while (1) {
         1;
     } or do { warn "$@"; };
 
-    my $meminfo = read_text("/proc/meminfo") // "";
+    # /proc/meminfo is Linux-only (absent on Darwin); this metric is
+    # best-effort, so skip it silently rather than die. read_text croaks
+    # on a missing file, hence the eval; the // "" fallback alone never fires.
+    my $meminfo = eval { read_text("/proc/meminfo") } // "";
     $meminfo =~ m/Dirty:\s*(\d+) kB/;
     if (defined $1) {
         my $dirty = $1 / (1024.0 * 1024.0);
