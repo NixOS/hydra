@@ -540,6 +540,20 @@ impl State {
                 JobFailure::Import(eyre::eyre!("failed to decode resolved derivation: {e}"))
             })?;
 
+        // The runner only reports paths present in its own store. Pin every
+        // direct input first so a warm input that exists only on this builder
+        // cannot be collected while the build runs.
+        {
+            let mut roots = roots.lock().await;
+            for path in &basic_drv.inputs {
+                roots
+                    .add_temp_root(path)
+                    .await
+                    .wrap_err_with(|| format!("failed to pin build input {path}"))
+                    .map_err(JobFailure::Import)?;
+            }
+        }
+
         // Fetch the transitive closure of the resolved inputs.
         let requisites = client
             .fetch_requisites(hydra_proto::StorePaths {
