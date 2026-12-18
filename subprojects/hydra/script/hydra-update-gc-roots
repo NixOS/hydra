@@ -159,21 +159,22 @@ foreach my $project ($db->resultset('Projects')->search({}, { order_by => ["name
         print STDERR "*** looking for the most recent successful builds of current jobs in ",
             $project->name, ":", $jobset->name, "\n";
 
-        # Keep the most recently succeeded build of a current job. Oh
-        # I really need to stop using DBIx::Class.
+        # Keep the most recently succeeded build of each current job. Probing the
+        # index once per job bounds the cost by each job's history, not the jobset's.
+        my $latestSql = q{
+            select latest.id
+            from (select distinct b.job
+                  from jobsetevalmembers m join builds b on b.id = m.build
+                  where m.eval = any(?::integer[])) current
+            cross join lateral (
+                select b.id from builds b
+                where b.jobset_id = ? and b.job = current.job
+                  and b.finished = 1 and b.buildstatus in (0, 6)
+                order by b.id desc limit 1) latest
+        };
+        my $evalArray = "{" . join(",", @evals) . "}";
         keepBuild($_, 1) foreach $jobset->builds->search(
-            { "me.id" => { -in => $jobset->builds->search(
-                { finished => 1
-                , buildstatus => [0, 6]
-                , job => { -in => $jobset->builds->search(
-                                { eval => { -in => [@evals] } },
-                                { select => "job", distinct => 1, join => "jobsetevalmembers" }
-                               )->as_query }
-                },
-                { group_by => 'job'
-                , select => [ { max => 'me.id', -as => 'm' } ]
-                })->as_query }
-            },
+            { "me.id" => { -in => \[ $latestSql, $evalArray, $jobset->id ] } },
             {
                 columns => [ @columns ],
                 join      => 'jobset',
