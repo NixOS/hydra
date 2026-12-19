@@ -390,6 +390,7 @@ impl State {
     }
 
     #[tracing::instrument(skip(self, connector, roots, basic_drv, options))]
+    #[allow(clippy::too_many_lines)]
     async fn request_build(
         &self,
         connector: &daemon_client_utils::DaemonConnector,
@@ -411,8 +412,24 @@ impl State {
             async move { client.build_log(log_stream).await }
         });
 
+        // Replacement characters are preferable to missing spans.
+        #[allow(clippy::disallowed_methods)]
         let build_result = {
             use futures::stream::StreamExt as _;
+            // N.B. `tracing` does not provide a way to enter/exit spans without
+            // setting thread-local context. Because this function is async,
+            // there is no thread-local context to be set. Therefore, we must
+            // store a bare `Span` object and cannot hold onto `EnteredSpan`
+            // objects across an `await` boundary. To "exit" a span, we need to
+            // enter it again so the end time of the span can be updated. The
+            // recorded busy/idle timings for the span will be incorrect. This
+            // would not be necessary if we directly use the opentelemetry_api
+            // crate here, because it provides separate interfaces for starting
+            // spans and setting context.
+            struct ActivityData {
+                span: tracing::span::Span,
+                phase_span: Option<tracing::span::Span>,
+            }
 
             // build_derivation does not take options; they must be
             // set per-client with a separate call.
@@ -433,8 +450,14 @@ impl State {
                 line.push(b'\n');
                 let _ = log_tx.send(line.into());
             };
+
+            let mut activity_map: std::collections::HashMap<u64, ActivityData> =
+                std::collections::HashMap::default();
+            let base_span = tracing::span::Span::current();
+
             while let Some(msg) = result_log.as_mut().next().await {
                 use harmonia_protocol::log::{Field, LogMessage, ResultType};
+                tracing::trace!(name: "LogMessage", message = ?msg);
                 match msg {
                     LogMessage::Message(m) => {
                         send_line(&m.text);
@@ -451,7 +474,73 @@ impl State {
                             }
                         }
                     }
-                    _ => {}
+                    LogMessage::Result(r) if matches!(r.result_type, ResultType::SetPhase) => {
+                        if let Some(ad) = activity_map.get_mut(&r.id) {
+                            let name = r
+                                .fields
+                                .first()
+                                .and_then(|v| match v {
+                                    Field::String(v) => {
+                                        Some(String::from_utf8_lossy(v).into_owned())
+                                    }
+                                    Field::Int(_) => None,
+                                })
+                                .unwrap_or("unknown phase".to_owned());
+                            let phase_span = tracing::span!(target: "nix-daemon", parent: ad.span.id(), tracing::Level::INFO, "build phase", otel.name = name);
+                            // Trigger the previous span to update the end time.
+                            let _ = ad.phase_span.as_ref().map(|s| s.enter());
+                            // Trigger the start of the new span.
+                            let _ = phase_span.enter();
+                            // If there's a previous phase span, it will be dropped here.
+                            ad.phase_span = Some(phase_span);
+                        }
+                    }
+                    LogMessage::StartActivity(r) => {
+                        let name = Some(String::from_utf8_lossy(&r.text).into_owned())
+                            .filter(|v| !v.is_empty())
+                            .unwrap_or_else(|| format!("{:?}", r.activity_type));
+                        let parent_span = activity_map
+                            .get(&r.parent)
+                            .and_then(|s| s.span.id())
+                            .or_else(|| base_span.id());
+                        let fields: Vec<_> = r
+                            .fields
+                            .iter()
+                            .map(|v| match v {
+                                Field::Int(v) => format!("{v}"),
+                                Field::String(v) => format!("{v:?}"),
+                            })
+                            .collect();
+                        // TODO: tracing doesn't support array-valued fields.
+                        let fields_str = format!("{fields:?}");
+                        let child_span = tracing::span!(target: "nix-daemon", parent: parent_span, tracing::Level::INFO, "activity start", otel.name = name, "nix.activity.type" = ?r.activity_type, "nix.fields" = fields_str);
+                        // Trigger the start of the span.
+                        let _ = child_span.enter();
+                        activity_map.insert(
+                            r.id,
+                            ActivityData {
+                                span: child_span,
+                                phase_span: None,
+                            },
+                        );
+                    }
+                    LogMessage::StopActivity(r) => {
+                        // End any existing spans.
+                        if let Some(ad) = activity_map.remove(&r.id) {
+                            let _ = ad.span.enter();
+                            if let Some(s) = ad.phase_span {
+                                let _ = s.enter();
+                            }
+                        }
+                    }
+                    LogMessage::Result(_) => {}
+                }
+            }
+            // End any dangling spans.
+            for (_, ad) in activity_map {
+                let _ = ad.span.enter();
+                if let Some(s) = ad.phase_span {
+                    let _ = s.enter();
                 }
             }
             drop(log_tx);
