@@ -15,10 +15,9 @@ build-logs.workspace   = true
 bytes.workspace        = true
 clap                   = { workspace = true, features = [ "derive" ] }
 color-eyre.workspace   = true
-fs-err.workspace       = true
+fs-err                 = { workspace = true, features = [ "tokio" ] }
 futures.workspace      = true
-hydra-tracing          = { workspace = true }
-listenfd.workspace     = true
+hydra-tracing          = { workspace = true, features = [ "tonic" ] }
 sd-notify.workspace    = true
 secrecy                = { workspace = true, features = [ "serde" ] }
 serde                  = { workspace = true, features = [ "derive" ] }
@@ -26,15 +25,21 @@ sqlx                   = { workspace = true, features = [ "runtime-tokio", "post
 thiserror.workspace    = true
 tokio                  = { workspace = true, features = [ "full" ] }
 toml.workspace         = true
+tonic                  = { workspace = true, features = [ "tls-webpki-roots" ] }
 tracing.workspace      = true
 
+daemon-client-utils.workspace            = true
 db.workspace                             = true
 harmonia-protocol.workspace              = true
+harmonia-store-aterm.workspace           = true
 harmonia-store-content-address.workspace = true
 harmonia-store-derivation.workspace      = true
 harmonia-store-path.workspace            = true
 harmonia-store-remote.workspace          = true
 harmonia-utils-io.workspace              = true
+hydra-proto                              = { workspace = true, features = [ "db", "server" ] }
+server-utils                             = { workspace = true, features = [ "grpc" ] }
+store-transfer.workspace                 = true
 
 [features]
 otel = [ "hydra-tracing/otel" ]

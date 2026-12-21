@@ -16,6 +16,7 @@ let
   format = pkgs.formats.toml { };
 
   otel = import ./otel.nix { inherit lib; };
+  grpc = import ./grpc.nix { inherit lib; };
 in
 {
   options = {
@@ -60,10 +61,47 @@ in
               type = lib.types.path;
               default = "/var/lib/hydra";
             };
+            tokenPaths = lib.mkOption {
+              description = ''
+                Files holding the bearer tokens the gRPC API accepts. `null`
+                disables the token check.
+              '';
+              type = lib.types.nullOr (lib.types.listOf lib.types.path);
+              default = null;
+            };
+            jobsets = lib.mkOption {
+              description = ''
+                Jobsets the gRPC API may create builds in and report on, written
+                `project:jobset`. hydra-ad-hoc creates missing ones as hidden
+                jobsets at startup.
+              '';
+              type = lib.types.listOf (lib.types.strMatching "[^:]+:[^:]+");
+              default = [ ];
+              example = [ "nixpkgs:pull-requests" ];
+            };
           };
         };
         default = { };
       };
+
+      grpc = lib.mkOption {
+        description = ''
+          gRPC listener for `adhoc.v1.AdhocService`. External evaluators such
+          as ofborg use it to queue builds and poll their status. `null`
+          disables it.
+        '';
+        default = null;
+        type = lib.types.nullOr (
+          lib.types.submodule {
+            options = grpc.listenerOptions {
+              unit = "hydra-ad-hoc-dev";
+              port = 50052;
+            };
+          }
+        );
+      };
+
+      mtls = grpc.mtlsOption;
 
       socketPath = lib.mkOption {
         type = lib.types.path;
@@ -99,7 +137,8 @@ in
       requires = [
         "nix-daemon.socket"
         "hydra-ad-hoc-dev.socket"
-      ];
+      ]
+      ++ lib.optional (cfg.grpc != null) "hydra-ad-hoc-dev-grpc.socket";
       after = [
         # sets up database
         "hydra-init.service"
@@ -119,13 +158,16 @@ in
         Restart = "always";
         RestartSec = "5s";
 
-        ExecStart = lib.escapeShellArgs [
-          "${cfg.package}/bin/hydra-ad-hoc"
-          "--socket"
-          "-"
-          "--config-path"
-          "/etc/hydra/ad-hoc.toml"
-        ];
+        ExecStart = lib.escapeShellArgs (
+          [
+            "${cfg.package}/bin/hydra-ad-hoc"
+            "--socket"
+            "-"
+            "--config-path"
+            "/etc/hydra/ad-hoc.toml"
+          ]
+          ++ lib.optionals (cfg.grpc != null) (grpc.args cfg.mtls)
+        );
 
         User = user;
         Group = "hydra";
@@ -193,6 +235,14 @@ in
         Service = "hydra-ad-hoc-dev.service";
       };
     };
+
+    systemd.sockets.hydra-ad-hoc-dev-grpc = lib.mkIf (cfg.grpc != null) (
+      grpc.socket {
+        unit = "hydra-ad-hoc-dev";
+        description = "Hydra ad-hoc gRPC socket (experimental)";
+        listener = cfg.grpc;
+      }
+    );
 
     environment.etc."hydra/ad-hoc.toml".source = format.generate "ad-hoc.toml" (
       lib.filterAttrsRecursive (_: v: v != null) cfg.settings

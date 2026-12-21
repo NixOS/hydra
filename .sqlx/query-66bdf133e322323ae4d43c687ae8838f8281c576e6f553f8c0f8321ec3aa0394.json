@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO builds (\n              finished,\n              timestamp,\n              jobset_id,\n              job,\n              nixname,\n              drvpath,\n              system,\n              maxsilent,\n              timeout,\n              ischannel,\n              iscurrent,\n              priority,\n              globalpriority,\n              keep\n            ) SELECT\n              0,\n              EXTRACT(EPOCH FROM NOW())::INT8,\n              $1,\n              t.job,\n              t.job,\n              t.drvpath,\n              t.system,\n              7200,\n              36000,\n              0,\n              0,\n              100,\n              0,\n              $5\n            FROM UNNEST($2::text[], $3::text[], $4::text[]) AS t(job, drvpath, system)\n            RETURNING id, drvpath",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "builds",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "drvpath",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "builds",
+            "name": "drvpath"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "66bdf133e322323ae4d43c687ae8838f8281c576e6f553f8c0f8321ec3aa0394"
+}

@@ -4,7 +4,7 @@ use harmonia_store_derivation::derived_path::OutputName;
 use harmonia_store_path::{StoreDir, StorePath};
 
 use super::{Connection, Handle, Transaction, names_and_paths};
-use crate::models::{Build, BuildID, BuildSmall, BuildStatus, UpdateBuild};
+use crate::models::{Build, BuildID, BuildSmall, BuildStatus, UnevaluatedBuild, UpdateBuild};
 
 impl<C: std::ops::DerefMut<Target = sqlx::PgConnection>> Handle<C> {
     #[tracing::instrument(skip(self), err)]
@@ -117,6 +117,63 @@ impl<C: std::ops::DerefMut<Target = sqlx::PgConnection>> Handle<C> {
         )
         .fetch_one(&mut *self.conn)
         .await?)
+    }
+
+    /// Like [`Self::insert_unevaluated_build`], for many builds in one
+    /// statement. Returns each new id with its `drv_path`.
+    pub async fn insert_unevaluated_builds(
+        &mut self,
+        jobset_id: i32,
+        builds: &[UnevaluatedBuild],
+        keep: bool,
+    ) -> crate::Result<Vec<(BuildID, String)>> {
+        let jobs: Vec<&str> = builds.iter().map(|b| b.job.as_str()).collect();
+        let drv_paths: Vec<&str> = builds.iter().map(|b| b.drv_path.as_str()).collect();
+        let systems: Vec<&str> = builds.iter().map(|b| b.system.as_str()).collect();
+        Ok(sqlx::query!(
+            r#"INSERT INTO builds (
+              finished,
+              timestamp,
+              jobset_id,
+              job,
+              nixname,
+              drvpath,
+              system,
+              maxsilent,
+              timeout,
+              ischannel,
+              iscurrent,
+              priority,
+              globalpriority,
+              keep
+            ) SELECT
+              0,
+              EXTRACT(EPOCH FROM NOW())::INT8,
+              $1,
+              t.job,
+              t.job,
+              t.drvpath,
+              t.system,
+              7200,
+              36000,
+              0,
+              0,
+              100,
+              0,
+              $5
+            FROM UNNEST($2::text[], $3::text[], $4::text[]) AS t(job, drvpath, system)
+            RETURNING id, drvpath"#,
+            jobset_id,
+            &jobs as &[&str],
+            &drv_paths as &[&str],
+            &systems as &[&str],
+            i32::from(keep),
+        )
+        .fetch_all(&mut *self.conn)
+        .await?
+        .into_iter()
+        .map(|r| (r.id, r.drvpath))
+        .collect())
     }
 
     pub async fn get_build_output_for_path(

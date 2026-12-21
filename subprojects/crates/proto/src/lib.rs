@@ -33,6 +33,16 @@ pub const FILE_DESCRIPTOR_SET: &[u8] = tonic::include_file_descriptor_set!("stre
 /// Largest gRPC message Hydra's clients and servers encode or decode.
 pub const MAX_MESSAGE_SIZE: usize = 50 * 1024 * 1024;
 
+/// External build injection, served by hydra-ad-hoc.
+pub mod adhoc {
+    pub mod v1 {
+        include!(concat!(env!("OUT_DIR"), "/adhoc/adhoc.v1.rs"));
+
+        pub const FILE_DESCRIPTOR_SET: &[u8] =
+            tonic::include_file_descriptor_set!("adhoc_descriptor");
+    }
+}
+
 impl From<&store_path_utils::RelativeStorePath> for RelativeStorePath {
     fn from(r: &store_path_utils::RelativeStorePath) -> Self {
         Self {
@@ -610,6 +620,28 @@ impl From<StepStatus> for db::models::StepStatus {
             StepStatus::WaitingForLocalSlot => Self::WaitingForLocalSlot,
             StepStatus::ReceivingOutputs => Self::ReceivingOutputs,
             StepStatus::PostProcessing => Self::PostProcessing,
+        }
+    }
+}
+
+#[cfg(feature = "db")]
+impl From<db::models::BuildStatus> for adhoc::v1::BuildStatus {
+    fn from(item: db::models::BuildStatus) -> Self {
+        match item {
+            db::models::BuildStatus::Success => Self::Success,
+            db::models::BuildStatus::Failed => Self::Failed,
+            db::models::BuildStatus::DepFailed => Self::DepFailed,
+            db::models::BuildStatus::Aborted => Self::Aborted,
+            db::models::BuildStatus::Cancelled => Self::Cancelled,
+            db::models::BuildStatus::FailedWithOutput => Self::FailedWithOutput,
+            db::models::BuildStatus::TimedOut => Self::TimedOut,
+            db::models::BuildStatus::CachedFailure => Self::CachedFailure,
+            db::models::BuildStatus::Unsupported => Self::Unsupported,
+            db::models::BuildStatus::LogLimitExceeded => Self::LogLimitExceeded,
+            db::models::BuildStatus::NarSizeLimitExceeded => Self::NarSizeLimitExceeded,
+            db::models::BuildStatus::NotDeterministic => Self::NotDeterministic,
+            db::models::BuildStatus::Resolved => Self::Resolved,
+            db::models::BuildStatus::Busy => Self::Busy,
         }
     }
 }

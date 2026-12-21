@@ -1,0 +1,74 @@
+syntax = "proto3";
+
+package adhoc.v1;
+
+import "v1/store.proto";
+import "v1/streaming.proto";
+
+// Lets an external evaluator such as ofborg queue builds that no Hydra
+// evaluation produced. Served by hydra-ad-hoc.
+service AdhocService {
+  // Import `.drv` files and their closure into Hydra's store. Same stream
+  // format as `RunnerService.BuildResult`.
+  rpc UploadDrvs(stream runner.v1.AddToStoreRequest) returns (runner.v1.Empty) {}
+  // Queue one build per derivation. The derivations must have been uploaded.
+  rpc CreateBuilds(CreateBuildsRequest) returns (CreateBuildsResponse) {}
+  // Current state of builds, read from Hydra's database.
+  rpc GetBuildStatuses(GetBuildStatusesRequest) returns (GetBuildStatusesResponse) {}
+}
+
+message CreateBuildsRequest {
+  // Jobset to file the builds under. Must be one the server accepts.
+  string project = 1;
+  string jobset = 2;
+  repeated nix.store.v1.StorePath drv_paths = 3;
+}
+
+message CreateBuildsResponse {
+  // Keyed by the full drv store path, e.g. `/nix/store/...-foo.drv`.
+  map<string, int32> build_ids = 1;
+}
+
+message GetBuildStatusesRequest {
+  repeated int32 build_ids = 1;
+}
+
+message GetBuildStatusesResponse {
+  repeated BuildState builds = 1;
+}
+
+// Final status of a build, mirroring Hydra's `builds.buildstatus` column.
+// The numbers differ from the column's values, and the server converts them.
+enum BuildStatus {
+  BUILD_STATUS_UNSPECIFIED = 0;
+  BUILD_STATUS_SUCCESS = 1;
+  BUILD_STATUS_FAILED = 2;
+  BUILD_STATUS_DEP_FAILED = 3;
+  BUILD_STATUS_ABORTED = 4;
+  BUILD_STATUS_CANCELLED = 5;
+  BUILD_STATUS_FAILED_WITH_OUTPUT = 6;
+  BUILD_STATUS_TIMED_OUT = 7;
+  BUILD_STATUS_CACHED_FAILURE = 8;
+  BUILD_STATUS_UNSUPPORTED = 9;
+  BUILD_STATUS_LOG_LIMIT_EXCEEDED = 10;
+  BUILD_STATUS_NAR_SIZE_LIMIT_EXCEEDED = 11;
+  BUILD_STATUS_NOT_DETERMINISTIC = 12;
+  BUILD_STATUS_RESOLVED = 13;
+  BUILD_STATUS_BUSY = 14;
+}
+
+message BuildState {
+  enum State {
+    // No such build in a jobset the server accepts, e.g. deleted.
+    STATE_UNKNOWN = 0;
+    STATE_QUEUED = 1;
+    STATE_RUNNING = 2;
+    STATE_FINISHED = 3;
+  }
+  int32 build_id = 1;
+  State state = 2;
+  // Set when finished.
+  BuildStatus status = 3;
+  // Builder of the build's most recent step, empty if none ran.
+  string machine = 4;
+}

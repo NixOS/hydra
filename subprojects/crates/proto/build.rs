@@ -18,6 +18,7 @@ fn main() -> Result<(), BuildError> {
     println!("cargo:rerun-if-changed=../../proto/v1/store.proto");
     println!("cargo:rerun-if-changed=../../proto/v1/store/derivation.proto");
     println!("cargo:rerun-if-changed=../../proto/v1/nix-support.proto");
+    println!("cargo:rerun-if-changed=../../proto/v1/adhoc.proto");
 
     let mut hasher = sha2::Sha256::new();
     hasher.update(fs_err::read_to_string("../../proto/v1/streaming.proto")?.as_bytes());
@@ -71,5 +72,23 @@ pub const PROTO_API_VERSION: &str = "{version}";
             ],
             &["../../proto"],
         )?;
+
+    // Third pass: adhoc.v1, a separate service that uses runner.v1 types.
+    // It gets its own out dir so the runner.v1 code generated for its import
+    // does not overwrite the second pass's output.
+    let adhoc_out = out_dir.join("adhoc");
+    fs_err::create_dir_all(&adhoc_out)?;
+    tonic_prost_build::configure()
+        .out_dir(&adhoc_out)
+        .extern_path(
+            ".nix.store.v1.StorePath",
+            "crate::store_path::ProtoStorePath",
+        )
+        .extern_path(".nix.store.v1", "crate::nix::store::v1")
+        .extern_path(".runner.v1", "crate")
+        .build_client(cfg!(feature = "client"))
+        .build_server(cfg!(feature = "server"))
+        .file_descriptor_set_path(out_dir.join("adhoc_descriptor.bin"))
+        .compile_protos(&["../../proto/v1/adhoc.proto"], &["../../proto"])?;
     Ok(())
 }

@@ -12,8 +12,13 @@
 //!
 //! Such a request carries no context, so every build it asks for is
 //! filed under one hidden `adhoc/adhoc` jobset (see [`AdhocSubmitter`]).
+//!
+//! With `--grpc-bind` it also serves `adhoc.v1.AdhocService`, see
+//! [`grpc`]. External evaluators such as ofborg use it to queue builds in
+//! their own jobsets and poll their status.
 
 mod config;
+mod grpc;
 mod handler;
 mod logs;
 mod queries;
@@ -30,7 +35,8 @@ use crate::logs::LogSource;
 use crate::server::DaemonServer;
 use crate::waiter::BuildWaiter;
 
-use crate::config::{App, BindSocket, Cli};
+use crate::config::{App, Cli, DaemonSocket};
+use crate::grpc::AdhocGrpc;
 use crate::submit::AdhocSubmitter;
 
 #[tokio::main]
@@ -39,7 +45,6 @@ async fn main() -> eyre::Result<()> {
 
     let cli = Cli::parse();
     let config = App::init(&cli.config_path)?;
-
     let store_dir = config.store_dir;
     let database =
         db::Database::new(config.db_url.expose_secret(), config.max_db_connections).await?;
@@ -53,6 +58,12 @@ async fn main() -> eyre::Result<()> {
             std::time::Duration::from_secs(5),
         )),
     };
+    let grpc_service = AdhocGrpc::new(
+        database.clone(),
+        daemon_client_utils::DaemonConnector::new(&config.upstream_socket, store_dir.clone()),
+        &config.jobsets,
+    )
+    .await?;
     let handler = HydraDaemonHandler::new(
         store_dir.clone(),
         database,
@@ -62,19 +73,42 @@ async fn main() -> eyre::Result<()> {
         logs,
     );
 
+    let mut inherited = server_utils::InheritedSockets::from_env();
     let server = match &cli.socket {
-        BindSocket::Path(path) => DaemonServer::bind(handler, path, store_dir)?,
-        BindSocket::ListenFd => {
-            DaemonServer::from_listener(handler, BindSocket::inherited()?, store_dir)
-        }
+        DaemonSocket::Path(path) => DaemonServer::bind(handler, path, store_dir)?,
+        DaemonSocket::ListenFd => DaemonServer::from_listener(
+            handler,
+            DaemonSocket::inherited(&mut inherited)?,
+            store_dir,
+        ),
     };
     tracing::info!(bind = %cli.socket);
+
+    let grpc = match &cli.grpc_bind {
+        Some(bind) => {
+            let listener = bind.listen(&mut inherited, "grpc", 1).await?;
+            tracing::info!(grpc_bind = %listener);
+            Some(grpc::serve(
+                listener,
+                grpc_service,
+                config.token_list,
+                &cli.mtls,
+            ))
+        }
+        None => None,
+    };
 
     let _notify = sd_notify::notify(&[
         sd_notify::NotifyState::Status("Running"),
         sd_notify::NotifyState::Ready,
     ]);
 
-    server.serve().await?;
+    let daemon = async { Ok(server.serve().await?) };
+    match grpc {
+        Some(grpc) => {
+            tokio::try_join!(daemon, grpc)?;
+        }
+        None => daemon.await?,
+    }
     Ok(())
 }
