@@ -5,7 +5,7 @@ use secrecy::ExposeSecret;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::config::{App, Cli, Listener};
+use crate::config::{App, Cli};
 use crate::messages::HydraWsResponse;
 use crate::subscriptions::Subscriptions;
 use build_logs::tailer::{TailManager, TailSubscription};
@@ -51,8 +51,9 @@ impl State {
         self.config.log_prefix.clone()
     }
 
-    pub(crate) async fn bind(&self) -> color_eyre::Result<Listener> {
-        self.cli.bind.bind().await
+    pub(crate) async fn bind(&self) -> std::io::Result<server_utils::Listener> {
+        let mut inherited = server_utils::InheritedSockets::from_env();
+        self.cli.bind.listen(&mut inherited, "ws", 0).await
     }
 
     pub(crate) async fn subscribe<P: AsRef<Path>>(&self, path: P) -> TailSubscription {

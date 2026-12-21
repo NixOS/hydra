@@ -268,15 +268,6 @@ impl Cli {
         let content = fs_err::tokio::read_to_string(path)
             .await
             .map_err(ConfigError::Reading)?;
-
-        // Try parsing as TOML and extracting the "token" field.
-        if let Ok(value) = content.parse::<toml::Value>()
-            && let Some(token) = value.get("token").and_then(toml::Value::as_str)
-        {
-            return Ok(Some(token.to_string()));
-        }
-
-        // Fallback: treat entire file content as a plain-text token
-        Ok(Some(content.trim().to_string()))
+        Ok(Some(server_utils::TokenEntry::parse(&content).token))
     }
 }

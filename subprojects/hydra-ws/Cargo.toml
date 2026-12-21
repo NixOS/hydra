@@ -19,11 +19,11 @@ futures-util.workspace        = true
 harmonia-store-path.workspace = true
 hydra-tracing                 = { workspace = true, features = [ "tonic" ] }
 jiff.workspace                = true
-listenfd.workspace            = true
 sd-notify.workspace           = true
 secrecy                       = { workspace = true, features = [ "serde" ] }
 serde                         = { workspace = true, features = [ "derive" ] }
 serde_json.workspace          = true
+server-utils.workspace        = true
 thiserror.workspace           = true
 tokio                         = { workspace = true, features = [ "full" ] }
 tokio-tungstenite.workspace   = true

@@ -32,8 +32,8 @@ async fn main() -> color_eyre::Result<()> {
     });
 
     loop {
-        match listener.accept().await {
-            Ok((stream, _)) => {
+        match config::accept(&listener).await {
+            Ok(stream) => {
                 tracing::info!("accepted connection");
                 tokio::spawn({
                     let state = state.clone();

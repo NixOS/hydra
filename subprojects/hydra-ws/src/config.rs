@@ -1,120 +1,17 @@
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use clap::Parser;
-use color_eyre::eyre;
-use listenfd::ListenFd;
+use server_utils::{BindSocket, Listener};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
+use tokio::net::{TcpStream, UnixStream};
 
-#[derive(Debug, Clone)]
-pub(crate) enum BindSocket {
-    Tcp(SocketAddr),
-    Unix(PathBuf),
-    ListenFd,
-}
-
-impl std::fmt::Display for BindSocket {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Tcp(addr) => write!(f, "{addr}"),
-            Self::Unix(path) => write!(f, "unix:{}", path.display()),
-            Self::ListenFd => write!(f, "listen-fd"),
-        }
-    }
-}
-
-impl std::str::FromStr for BindSocket {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        s.parse::<SocketAddr>().map(Self::Tcp).or_else(|_| {
-            if s == "-" {
-                Ok(Self::ListenFd)
-            } else {
-                Ok(Self::Unix(s.into()))
-            }
-        })
-    }
-}
-
-impl BindSocket {
-    pub(crate) async fn bind(&self) -> color_eyre::Result<Listener> {
-        match self {
-            Self::Tcp(addr) => {
-                let listener = TcpListener::bind(addr).await?;
-                Ok(Listener::Tcp(listener))
-            }
-            Self::Unix(path) => {
-                let _ = fs_err::remove_file(path);
-                let listener = UnixListener::bind(path)?;
-                Ok(Listener::Unix(listener))
-            }
-            Self::ListenFd => {
-                let fd_names: Vec<String> = std::env::var("LISTEN_FDNAMES")
-                    .unwrap_or_default()
-                    .split(':')
-                    .map(String::from)
-                    .collect();
-
-                let idx = fd_names.iter().position(|n| n == "ws").unwrap_or(0);
-                let mut listenfd = ListenFd::from_env();
-                // The socket unit may pass a TCP or a Unix socket. On a type
-                // mismatch `take_*` leaves the fd in place, so we can try both.
-                if let Ok(Some(std_listener)) = listenfd.take_tcp_listener(idx) {
-                    std_listener.set_nonblocking(true)?;
-                    return Ok(Listener::Tcp(TcpListener::from_std(std_listener)?));
-                }
-                let std_listener = listenfd.take_unix_listener(idx)?.ok_or_else(|| {
-                    eyre::eyre!("No listenfd TCP or Unix listener at index {idx} for WS")
-                })?;
-                std_listener.set_nonblocking(true)?;
-                Ok(Listener::Unix(UnixListener::from_std(std_listener)?))
-            }
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum Listener {
-    Tcp(TcpListener),
-    Unix(UnixListener),
-}
-
-impl std::fmt::Display for Listener {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Tcp(l) => match l.local_addr() {
-                Ok(addr) => write!(f, "{addr}"),
-                Err(e) => write!(f, "tcp:<unknown: {e}>"),
-            },
-            Self::Unix(l) => match l.local_addr() {
-                Ok(addr) => match addr.as_pathname() {
-                    Some(path) => write!(f, "unix:{}", path.display()),
-                    None => write!(f, "unix:<unnamed>"),
-                },
-                Err(e) => write!(f, "unix:<unknown: {e}>"),
-            },
-        }
-    }
-}
-
-impl Listener {
-    pub(crate) async fn accept(&self) -> std::io::Result<(Stream, SocketAddr)> {
-        match self {
-            Self::Tcp(l) => {
-                let (stream, addr) = l.accept().await?;
-                Ok((Stream::Tcp(stream), addr))
-            }
-            Self::Unix(l) => {
-                let (stream, _) = l.accept().await?;
-                let addr = SocketAddr::new(std::net::Ipv4Addr::UNSPECIFIED.into(), 0);
-                Ok((Stream::Unix(stream), addr))
-            }
-        }
-    }
+pub(crate) async fn accept(listener: &Listener) -> std::io::Result<Stream> {
+    Ok(match listener {
+        Listener::Tcp(l) => Stream::Tcp(l.accept().await?.0),
+        Listener::Unix(l) => Stream::Unix(l.accept().await?.0),
+    })
 }
 
 #[derive(Debug)]

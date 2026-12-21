@@ -284,8 +284,8 @@ pub async fn init_client(cli: &crate::config::Cli) -> Result<BuilderClient, Buil
 
     Ok(BuilderClient(
         RunnerServiceClient::with_interceptor(channel, interceptor)
-            .max_decoding_message_size(50 * 1024 * 1024)
-            .max_encoding_message_size(50 * 1024 * 1024),
+            .max_decoding_message_size(hydra_proto::MAX_MESSAGE_SIZE)
+            .max_encoding_message_size(hydra_proto::MAX_MESSAGE_SIZE),
     ))
 }
 

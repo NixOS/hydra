@@ -1826,6 +1826,7 @@ dependencies = [
  "sd-notify",
  "serde",
  "serde_json",
+ "server-utils",
  "store-path-utils",
  "store-transfer",
  "sysinfo",
@@ -2006,11 +2007,11 @@ dependencies = [
  "harmonia-store-path",
  "hydra-tracing",
  "jiff",
- "listenfd",
  "sd-notify",
  "secrecy",
  "serde",
  "serde_json",
+ "server-utils",
  "tempfile",
  "thiserror",
  "tokio",
@@ -3884,6 +3885,28 @@ dependencies = [
  "itoa",
  "ryu",
  "serde",
+]
+
+[[package]]
+name = "server-utils"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "fs-err",
+ "hydra-tracing",
+ "listenfd",
+ "serde",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "toml 1.1.6+spec-1.1.0",
+ "tonic",
+ "tonic-health",
+ "tonic-reflection",
+ "tower",
+ "tower-http 0.7.1",
+ "tracing",
 ]
 
 [[package]]

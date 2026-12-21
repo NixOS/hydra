@@ -30,6 +30,9 @@ include!(concat!(env!("OUT_DIR"), "/proto_version.rs"));
 
 pub const FILE_DESCRIPTOR_SET: &[u8] = tonic::include_file_descriptor_set!("streaming_descriptor");
 
+/// Largest gRPC message Hydra's clients and servers encode or decode.
+pub const MAX_MESSAGE_SIZE: usize = 50 * 1024 * 1024;
+
 impl From<&store_path_utils::RelativeStorePath> for RelativeStorePath {
     fn from(r: &store_path_utils::RelativeStorePath) -> Self {
         Self {
