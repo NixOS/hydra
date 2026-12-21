@@ -3,8 +3,9 @@
 
 use std::borrow::Cow;
 
-use harmonia_protocol::log::{Activity, ActivityResult, Field, LogMessage, ResultType};
+use harmonia_protocol::log::{Activity, ActivityResult, Field, LogMessage, ResultType, Verbosity};
 use hashbrown::HashMap;
+use tracing::Level;
 
 struct ActivitySpan {
     span: tracing::Span,
@@ -14,6 +15,28 @@ struct ActivitySpan {
 pub(crate) struct ActivitySpans {
     root: tracing::Span,
     activities: HashMap<u64, ActivitySpan>,
+}
+
+fn nix_verbosity_to_tracing_level(verbosity: Verbosity) -> Level {
+    match verbosity {
+        Verbosity::Error => Level::ERROR,
+        Verbosity::Warn | Verbosity::Notice => Level::WARN,
+        Verbosity::Info | Verbosity::Talkative => Level::INFO,
+        Verbosity::Chatty | Verbosity::Debug => Level::DEBUG,
+        Verbosity::Vomit => Level::TRACE,
+    }
+}
+
+macro_rules! dyn_span {
+    ($lvl:ident, $($arg:tt)+) => {
+        match $lvl {
+            ::tracing::Level::ERROR => ::tracing::error_span!($($arg)+),
+            ::tracing::Level::WARN => ::tracing::warn_span!($($arg)+),
+            ::tracing::Level::INFO => ::tracing::info_span!($($arg)+),
+            ::tracing::Level::DEBUG => ::tracing::debug_span!($($arg)+),
+            ::tracing::Level::TRACE => ::tracing::trace_span!($($arg)+),
+        }
+    };
 }
 
 impl ActivitySpans {
@@ -36,6 +59,7 @@ impl ActivitySpans {
     }
 
     fn start(&mut self, a: &Activity) {
+        let level = nix_verbosity_to_tracing_level(a.level);
         let name = if a.text.is_empty() {
             format!("{:?}", a.activity_type).into()
         } else {
@@ -45,7 +69,8 @@ impl ActivitySpans {
             .activities
             .get(&a.parent)
             .map_or(&self.root, |p| &p.span);
-        let span = tracing::info_span!(
+        let span = dyn_span!(
+            level,
             target: "nix-daemon",
             parent: parent,
             "activity",
