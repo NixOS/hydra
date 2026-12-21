@@ -168,6 +168,7 @@ in
             using_frontend_proxy = mkOption {
               type = types.bool;
               default = true;
+              description = "Whether Hydra runs behind a reverse proxy.";
               apply = x: if x then 1 else 0;
             };
 
