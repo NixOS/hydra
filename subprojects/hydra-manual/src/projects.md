@@ -320,7 +320,7 @@ Hydra can notify Git servers (such as [GitLab](https://gitlab.com/), [GitHub](ht
 
 This section describes how it can be implemented for `gitea`, but the approach for `gitlab` is analogous:
 
-* [Obtain an API token for your user](https://docs.gitea.io/en-us/api-usage/#authentication)
+* [Obtain an API token for your user](https://docs.gitea.com/development/api-usage#authentication)
 * Add it to a file which only users in the hydra group can read like this: see [including files](configuration.md#including-files) for more information
   ```
   <gitea_authorization>
