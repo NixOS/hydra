@@ -68,6 +68,11 @@ impl Jobset {
         format!("{}:{}", self.project_name, self.name)
     }
 
+    /// `full_name() == name`, without allocating.
+    pub fn has_full_name(&self, name: &str) -> bool {
+        name.split_once(':') == Some((&self.project_name, &self.name))
+    }
+
     pub fn share_used(&self) -> f64 {
         let seconds = self.seconds.load(Ordering::Relaxed);
         let shares = self.shares.load(Ordering::Relaxed);

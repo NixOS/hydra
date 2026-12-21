@@ -416,17 +416,26 @@ impl Machines {
     }
 
     #[tracing::instrument(skip(self, system))]
-    /// Whether any machine of this system has a free slot, ignoring
-    /// feature matching. Used as a cheap saturation probe by the dispatcher.
-    pub fn has_capacity_for_system(&self, system: &str, free_fn: MachineFreeFn) -> bool {
+    /// Whether a machine for `system` that serves a queue requiring
+    /// `features` has a free slot, see [`Machine::serves_queue`]. The
+    /// dispatcher uses this as a cheap saturation probe.
+    pub fn has_capacity_for_queue(
+        &self,
+        system: &str,
+        features: &[String],
+        reserved: &[String],
+        free_fn: MachineFreeFn,
+    ) -> bool {
+        let suitable =
+            |m: &Arc<Machine>| m.serves_queue(features, reserved) && m.has_capacity(free_fn);
         let inner = self.inner.read();
         if system == "builtin" {
-            inner.by_uuid.values().any(|m| m.has_capacity(free_fn))
+            inner.by_uuid.values().any(suitable)
         } else {
             inner
                 .by_system
                 .get(system)
-                .is_some_and(|machines| machines.iter().any(|m| m.has_capacity(free_fn)))
+                .is_some_and(|machines| machines.iter().any(suitable))
         }
     }
 
@@ -1016,6 +1025,19 @@ impl Machine {
         })
     }
 
+    /// Whether this machine can take steps of a queue requiring `features`.
+    /// A mandatory feature not in `features` rules the machine out only if it
+    /// is in `reserved`, i.e. belongs to an extra queue. Individual steps may
+    /// still require any other mandatory feature.
+    #[must_use]
+    pub fn serves_queue(&self, features: &[String], reserved: &[String]) -> bool {
+        self.supports_all_features(features)
+            && self
+                .mandatory_features
+                .iter()
+                .all(|f| features.contains(f) || !reserved.contains(f))
+    }
+
     #[must_use]
     pub fn supports_all_features(&self, features: &[String]) -> bool {
         // TODO: mandetory features
@@ -1372,6 +1394,24 @@ mod tests {
             .unwrap();
         assert!(!max_jobs.checked);
         assert_eq!(reached(&m, MachineFreeFn::Dynamic), [CapacityLimit::Load1]);
+    }
+
+    #[test]
+    fn test_serves_queue_only_excludes_reserved_mandatory_features() {
+        let with = |features: &str| {
+            let mut m = Arc::try_unwrap(machine(features, 1, 0)).unwrap();
+            m.supported_features = smallvec::smallvec![features.to_owned()];
+            m.mandatory_features = smallvec::smallvec![features.to_owned()];
+            m
+        };
+        let reserved = ["ofborg".to_owned()];
+        let untrusted = with("ofborg");
+        assert!(untrusted.serves_queue(&reserved, &reserved));
+        assert!(!untrusted.serves_queue(&[], &reserved));
+        // Main steps may still require an unreserved mandatory feature.
+        let benchmark = with("benchmark");
+        assert!(benchmark.serves_queue(&[], &reserved));
+        assert!(!benchmark.serves_queue(&reserved, &reserved));
     }
 
     #[test]

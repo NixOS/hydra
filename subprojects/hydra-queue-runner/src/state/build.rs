@@ -558,11 +558,6 @@ impl Builds {
         builds.values().map(|v| v.clone().into()).collect()
     }
 
-    #[must_use]
-    pub fn get_by_id(&self, id: BuildID) -> Option<Arc<Build>> {
-        self.inner.read().get(&id).cloned()
-    }
-
     pub fn update_priorities(&self, curr_ids: &HashMap<BuildID, i32>) {
         let mut builds = self.inner.write();
         builds.retain(|k, _| curr_ids.contains_key(k));
@@ -615,11 +610,11 @@ mod tests {
         // Diamond: bottom is reachable from two parents, so the walk hits it
         // twice and must still apply the priority.
         let steps = Steps::new();
-        let (top, _) = steps.create(&drv("top"), None, None, false);
-        let (left, _) = steps.create(&drv("left"), None, None, false);
-        let (right, _) = steps.create(&drv("right"), None, None, false);
-        let (bottom, _) = steps.create(&drv("bottom"), None, None, false);
-        let (bottom_again, is_new) = steps.create(&drv("bottom"), None, None, false);
+        let (top, _) = steps.create(&drv("top"), None, None);
+        let (left, _) = steps.create(&drv("left"), None, None);
+        let (right, _) = steps.create(&drv("right"), None, None);
+        let (bottom, _) = steps.create(&drv("bottom"), None, None);
+        let (bottom_again, is_new) = steps.create(&drv("bottom"), None, None);
         assert!(!is_new, "bottom must be the same shared allocation");
         assert!(Arc::ptr_eq(&bottom, &bottom_again));
 

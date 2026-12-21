@@ -113,12 +113,13 @@ impl StepsResponse {
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueResponse {
-    queues: HashMap<String, Vec<StepInfo>>,
+    /// Keyed by queue name, then by system.
+    queues: HashMap<String, HashMap<String, Vec<StepInfo>>>,
 }
 
 impl QueueResponse {
     #[must_use]
-    pub const fn new(queues: HashMap<String, Vec<StepInfo>>) -> Self {
+    pub const fn new(queues: HashMap<String, HashMap<String, Vec<StepInfo>>>) -> Self {
         Self { queues }
     }
 }

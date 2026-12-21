@@ -3,10 +3,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use hashbrown::{HashMap, HashSet};
-use smallvec::SmallVec;
 
 use super::{StepInfo, System};
-use crate::config::StepSortFn;
+use crate::config::{ExtraQueue, StepSortFn};
+
+/// The default queue. It holds every step no [`ExtraQueue`] owns.
+pub const MAIN_QUEUE: &str = "main";
 
 #[derive(Debug)]
 pub struct BuildQueue {
@@ -113,6 +115,21 @@ impl BuildQueue {
         self.jobs.write().retain(|v| v.strong_count() > 0);
     }
 
+    /// Drops dead entries and removes the live ones failing `keep`. Returns
+    /// the removed live entries.
+    fn evict(&self, keep: impl Fn(&StepInfo) -> bool) -> Vec<Weak<StepInfo>> {
+        let mut evicted = Vec::new();
+        self.jobs.write().retain(|j| match j.upgrade() {
+            Some(step) if !keep(&step) => {
+                evicted.push(j.clone());
+                false
+            }
+            Some(_) => true,
+            None => false,
+        });
+        evicted
+    }
+
     pub fn clone_inner(&self) -> Vec<Weak<StepInfo>> {
         (*self.jobs.read()).clone()
     }
@@ -151,38 +168,12 @@ impl ScheduledItem {
     }
 }
 
-/// Named set of per-system queues. Each set is scheduled independently and
-/// adds its `features` to the features every step in it requires.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum QueueType {
-    Main,
-    OfBorg,
-}
-
-impl QueueType {
-    pub const ALL: [Self; 2] = [Self::Main, Self::OfBorg];
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Main => "main",
-            Self::OfBorg => "ofborg",
-        }
-    }
-
-    fn features(self) -> SmallVec<[String; 4]> {
-        match self {
-            Self::Main => SmallVec::new(),
-            Self::OfBorg => smallvec::smallvec!["ofborg".to_owned()],
-        }
-    }
-}
-
 #[derive(Debug)]
 pub(super) struct InnerQueues {
     // flat list of all step infos in queues, owning those steps inner queue dont own them
     jobs: HashMap<StorePath, Arc<StepInfo>>,
-    inner: HashMap<QueueType, HashMap<System, Arc<BuildQueue>>>,
+    /// Queues by name, then by system. Created on first use.
+    inner: HashMap<String, HashMap<System, Arc<BuildQueue>>>,
     #[allow(clippy::type_complexity)]
     scheduled: parking_lot::RwLock<HashMap<StorePath, ScheduledItem>>,
 }
@@ -197,16 +188,17 @@ impl InnerQueues {
     fn new() -> Self {
         Self {
             jobs: HashMap::with_capacity(1000),
-            inner: QueueType::ALL
-                .into_iter()
-                .map(|t| (t, HashMap::with_capacity(4)))
-                .collect(),
+            inner: HashMap::with_capacity(4),
             scheduled: parking_lot::RwLock::new(HashMap::with_capacity(100)),
         }
     }
 
-    fn system_queues(&self, queue_type: QueueType) -> &HashMap<System, Arc<BuildQueue>> {
-        &self.inner[&queue_type]
+    fn queue(&mut self, name: &str, system: System) -> &Arc<BuildQueue> {
+        self.inner
+            .entry_ref(name)
+            .or_default()
+            .entry(system)
+            .or_insert_with(|| Arc::new(BuildQueue::new()))
     }
 
     fn all_system_queues(&self) -> impl Iterator<Item = &Arc<BuildQueue>> {
@@ -216,7 +208,7 @@ impl InnerQueues {
     #[tracing::instrument(skip(self, jobs))]
     fn insert_new_jobs<S: Into<String> + std::fmt::Debug>(
         &mut self,
-        queue_type: QueueType,
+        queue: &str,
         system: S,
         jobs: Vec<StepInfo>,
         now: &jiff::Timestamp,
@@ -237,24 +229,41 @@ impl InnerQueues {
             }
         }
 
-        let queue = self
-            .inner
-            .entry(queue_type)
-            .or_default()
-            .entry(system.into())
-            .or_insert_with(|| Arc::new(BuildQueue::new()));
         // queues are sorted afterwards
-        queue.insert_new_jobs(submit_jobs, now, sort_fn)
+        self.queue(queue, system.into())
+            .insert_new_jobs(submit_jobs, now, sort_fn)
     }
 
     #[tracing::instrument(skip(self))]
     fn ensure_queues_for_systems(&mut self, systems: &[System]) {
-        for queues in self.inner.values_mut() {
-            for system in systems {
-                queues
-                    .entry(system.clone())
-                    .or_insert_with(|| Arc::new(BuildQueue::new()));
+        for system in systems {
+            self.queue(MAIN_QUEUE, system.clone());
+        }
+    }
+
+    /// Moves steps their extra queue no longer owns to the main queue, e.g.
+    /// because a main build now needs them. Drops queues removed from the
+    /// config.
+    #[tracing::instrument(skip(self, extra_queues))]
+    fn rehome(&mut self, extra_queues: &[ExtraQueue], now: &jiff::Timestamp, sort_fn: StepSortFn) {
+        let mut moved = Vec::new();
+        for (name, queues) in &self.inner {
+            if name == MAIN_QUEUE {
+                continue;
             }
+            let owner = extra_queues.iter().find(|q| &q.name == name);
+            for (system, queue) in queues {
+                let evicted = queue.evict(|s| owner.is_some_and(|o| o.owns(&s.step)));
+                if !evicted.is_empty() {
+                    moved.push((system.clone(), evicted));
+                }
+            }
+        }
+        self.inner
+            .retain(|name, _| name == MAIN_QUEUE || extra_queues.iter().any(|q| &q.name == name));
+        for (system, jobs) in moved {
+            self.queue(MAIN_QUEUE, system)
+                .insert_new_jobs(jobs, now, sort_fn);
         }
     }
 
@@ -265,8 +274,8 @@ impl InnerQueues {
         }
     }
 
-    fn clone_inner(&self, queue_type: QueueType) -> HashMap<System, Arc<BuildQueue>> {
-        self.system_queues(queue_type).clone()
+    fn clone_inner(&self) -> HashMap<String, HashMap<System, Arc<BuildQueue>>> {
+        self.inner.clone()
     }
 
     #[tracing::instrument(skip(self, step, queue, machine), fields(drv=%step.step.get_drv_path(), machine_id=%machine.id))]
@@ -365,10 +374,16 @@ impl InnerQueues {
     }
 
     #[tracing::instrument(skip(self))]
-    fn get_stats_per_queue(&self, queue_type: QueueType) -> HashMap<System, BuildQueueStats> {
-        self.system_queues(queue_type)
+    fn get_stats_per_queue(&self) -> HashMap<String, HashMap<System, BuildQueueStats>> {
+        self.inner
             .iter()
-            .map(|(k, v)| (k.clone(), v.get_stats()))
+            .map(|(name, queues)| {
+                let stats = queues
+                    .iter()
+                    .map(|(system, q)| (system.clone(), q.get_stats()))
+                    .collect();
+                (name.clone(), stats)
+            })
             .collect()
     }
 
@@ -392,7 +407,7 @@ pub(super) struct JobConstraint {
     job: Arc<StepInfo>,
     pub(super) queue: Arc<BuildQueue>,
     system: System,
-    queue_features: SmallVec<[String; 4]>,
+    queue_features: Arc<[String]>,
 }
 
 impl JobConstraint {
@@ -400,7 +415,7 @@ impl JobConstraint {
         job: Arc<StepInfo>,
         queue: Arc<BuildQueue>,
         system: System,
-        queue_features: SmallVec<[String; 4]>,
+        queue_features: Arc<[String]>,
     ) -> Self {
         Self {
             job,
@@ -420,9 +435,9 @@ impl JobConstraint {
             .as_ref()
             .map_or(&[][..], |i| i.required_features.as_slice());
         let merged_features = if self.queue_features.is_empty() {
-            step_features.to_vec()
+            std::borrow::Cow::Borrowed(step_features)
         } else {
-            [step_features, self.queue_features.as_slice()].concat()
+            std::borrow::Cow::Owned([step_features, &self.queue_features].concat())
         };
         if let Some(machine) =
             machines.get_machine_for_system(&self.system, &merged_features, Some(free_fn))
@@ -458,7 +473,7 @@ impl Queues {
     #[tracing::instrument(skip(self, jobs))]
     pub async fn insert_new_jobs<S: Into<String> + std::fmt::Debug>(
         &self,
-        queue_type: QueueType,
+        queue: &str,
         system: S,
         jobs: Vec<StepInfo>,
         now: &jiff::Timestamp,
@@ -469,7 +484,7 @@ impl Queues {
             .inner
             .write()
             .await
-            .insert_new_jobs(queue_type, system, jobs, now, sort_fn);
+            .insert_new_jobs(queue, system, jobs, now, sort_fn);
         metrics.queue_sort_duration_ms_total.inc_by(sort_duration);
     }
 
@@ -485,33 +500,45 @@ impl Queues {
         wq.ensure_queues_for_systems(systems);
     }
 
+    /// See [`InnerQueues::rehome`].
+    pub async fn rehome(&self, extra_queues: &[ExtraQueue], sort_fn: StepSortFn) {
+        let now = jiff::Timestamp::now();
+        self.inner.write().await.rehome(extra_queues, &now, sort_fn);
+    }
+
+    /// `has_capacity(system, features)` tells whether a machine serving a
+    /// queue with these features has a free slot.
     pub(super) async fn process<F, C>(
         &self,
         processor: F,
-        system_has_capacity: C,
+        has_capacity: C,
+        extra_queues: &[ExtraQueue],
         metrics: &super::metrics::PromMetrics,
     ) -> i64
     where
         F: AsyncFn(
             JobConstraint,
         ) -> Result<crate::state::RealiseStepResult, crate::state::StateError>,
-        C: Fn(&str) -> bool,
+        C: Fn(&str, &[String]) -> bool,
     {
         let now = jiff::Timestamp::now();
         let mut nr_steps_waiting_all_queues = 0;
-        let queues: Vec<_> = {
-            let rq = self.inner.read().await;
-            QueueType::ALL
-                .into_iter()
-                .flat_map(|t| rq.clone_inner(t).into_iter().map(move |(s, q)| (t, s, q)))
-                .collect()
-        };
-        for (queue_type, system, queue) in queues {
-            let queue_features = queue_type.features();
+        let queues = self.clone_inner().await;
+        let queues = queues
+            .into_iter()
+            .flat_map(|(name, queues)| queues.into_iter().map(move |(s, q)| (name.clone(), s, q)));
+        for (name, system, queue) in queues {
+            let owner = extra_queues.iter().find(|q| q.name == name);
+            if owner.is_none() && name != MAIN_QUEUE {
+                // Removed from the config. `rehome` drops it.
+                continue;
+            }
+            let queue_features: Arc<[String]> =
+                owner.map_or_else(|| Arc::from([]), |o| o.features.as_slice().into());
             let mut nr_disabled = 0;
             let mut nr_waiting = 0;
-            // Don't scan the queue if no machine of this system has a free slot.
-            if !system_has_capacity(&system) {
+            // Don't scan the queue if no machine serving it has a free slot.
+            if !has_capacity(&system, &queue_features) {
                 let remaining = i64::try_from(queue.get_stats().total_runnable).unwrap_or(0);
                 nr_steps_waiting_all_queues += remaining;
                 queue.set_nr_runnable_waiting(u64::try_from(remaining).unwrap_or(0));
@@ -537,6 +564,14 @@ impl Queues {
                 if job.step.get_finished() {
                     tracing::debug!(
                         "Can't schedule job because job is already finished system={system} drv={}",
+                        job.step.get_drv_path()
+                    );
+                    continue;
+                }
+                // A main build may have started needing the step since it was queued.
+                if owner.is_some_and(|o| !o.owns(&job.step)) {
+                    tracing::debug!(
+                        "Can't schedule job in queue={name} because it is needed outside of it drv={}",
                         job.step.get_drv_path()
                     );
                     continue;
@@ -569,7 +604,7 @@ impl Queues {
                         nr_waiting += 1;
                         nr_steps_waiting_all_queues += 1;
                         // Stop early only when capacity ran out, not on a feature mismatch.
-                        if !system_has_capacity(&system) {
+                        if !has_capacity(&system, &queue_features) {
                             capacity_exhausted = true;
                         }
                     }
@@ -610,8 +645,8 @@ impl Queues {
         nr_steps_waiting_all_queues
     }
 
-    pub async fn clone_inner(&self, queue_type: QueueType) -> HashMap<System, Arc<BuildQueue>> {
-        self.inner.read().await.clone_inner(queue_type)
+    pub async fn clone_inner(&self) -> HashMap<String, HashMap<System, Arc<BuildQueue>>> {
+        self.inner.read().await.clone_inner()
     }
 
     #[tracing::instrument(skip(self, step, queue, machine), fields(drv=%step.step.get_drv_path(), machine_id=%machine.id))]
@@ -654,12 +689,10 @@ impl Queues {
         rq.kill_active_steps().await
     }
 
+    /// Keyed by queue name, then by system.
     #[tracing::instrument(skip(self))]
-    pub async fn get_stats_per_queue(
-        &self,
-        queue_type: QueueType,
-    ) -> HashMap<System, BuildQueueStats> {
-        self.inner.read().await.get_stats_per_queue(queue_type)
+    pub async fn get_stats_per_queue(&self) -> HashMap<String, HashMap<System, BuildQueueStats>> {
+        self.inner.read().await.get_stats_per_queue()
     }
 
     pub async fn get_jobs(&self) -> Vec<Arc<StepInfo>> {
@@ -681,7 +714,7 @@ impl Queues {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::System;
+    use crate::state::{Jobset, Step, System};
 
     #[tokio::test]
     async fn test_ensure_queues_for_systems() {
@@ -693,9 +726,10 @@ mod tests {
 
         // Check that queues were created
         let inner = queues.inner.read().await;
-        assert!(inner.system_queues(QueueType::Main).contains_key("system1"));
-        assert!(inner.system_queues(QueueType::Main).contains_key("system2"));
-        assert_eq!(inner.system_queues(QueueType::Main).len(), 2);
+        let main = &inner.inner[MAIN_QUEUE];
+        assert!(main.contains_key("system1"));
+        assert!(main.contains_key("system2"));
+        assert_eq!(main.len(), 2);
     }
 
     #[tokio::test]
@@ -708,7 +742,7 @@ mod tests {
 
         // Check that no queues were created
         let inner = queues.inner.read().await;
-        assert_eq!(inner.system_queues(QueueType::Main).len(), 0);
+        assert!(inner.inner.is_empty());
     }
 
     #[tokio::test]
@@ -725,10 +759,11 @@ mod tests {
 
         // Check that all queues were created but no duplicates
         let inner = queues.inner.read().await;
-        assert!(inner.system_queues(QueueType::Main).contains_key("system1"));
-        assert!(inner.system_queues(QueueType::Main).contains_key("system2"));
-        assert!(inner.system_queues(QueueType::Main).contains_key("system3"));
-        assert_eq!(inner.system_queues(QueueType::Main).len(), 3);
+        let main = &inner.inner[MAIN_QUEUE];
+        assert!(main.contains_key("system1"));
+        assert!(main.contains_key("system2"));
+        assert!(main.contains_key("system3"));
+        assert_eq!(main.len(), 3);
     }
 
     #[tokio::test]
@@ -738,52 +773,40 @@ mod tests {
         let queues = Queues::new();
 
         // Before: no queues
-        let inner_before = queues.inner.read().await;
-        assert_eq!(inner_before.system_queues(QueueType::Main).len(), 0);
-        drop(inner_before);
+        assert!(queues.inner.read().await.inner.is_empty());
 
         // Call ensure_queues_for_systems (what insert_machine does)
         queues.ensure_queues_for_systems(&systems).await;
 
         // After: queues should exist for all systems
         let inner_after = queues.inner.read().await;
-        assert_eq!(inner_after.system_queues(QueueType::Main).len(), 2);
-        assert!(
-            inner_after
-                .system_queues(QueueType::Main)
-                .contains_key("x86_64-linux")
-        );
-        assert!(
-            inner_after
-                .system_queues(QueueType::Main)
-                .contains_key("aarch64-linux")
-        );
+        let main = &inner_after.inner[MAIN_QUEUE];
+        assert_eq!(main.len(), 2);
+        assert!(main.contains_key("x86_64-linux"));
+        assert!(main.contains_key("aarch64-linux"));
     }
 
-    #[tokio::test]
-    async fn process_adds_queue_features_to_constraint() {
-        let queues = Queues::new();
-        let metrics = crate::state::metrics::PromMetrics::new().unwrap();
-        let now = jiff::Timestamp::now();
-        for (queue_type, name) in [(QueueType::Main, "main"), (QueueType::OfBorg, "ofborg")] {
-            let path = format!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-{name}.drv");
-            let step = crate::state::Step::new(
-                StorePath::from_base_path(&path).unwrap(),
-                Arc::default(),
-                queue_type == QueueType::OfBorg,
-            );
-            queues
-                .insert_new_jobs(
-                    queue_type,
-                    "x86_64-linux",
-                    vec![StepInfo::new(step)],
-                    &now,
-                    StepSortFn::Legacy,
-                    &metrics,
-                )
-                .await;
+    fn ofborg_queue() -> ExtraQueue {
+        ExtraQueue {
+            name: "ofborg".into(),
+            jobsets: vec!["ofborg:nixpkgs".into()],
+            features: vec!["ofborg".into()],
         }
+    }
 
+    fn step(name: &str, jobset: &Arc<Jobset>) -> Arc<Step> {
+        let path = format!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-{name}.drv");
+        let step = Step::new(StorePath::from_base_path(&path).unwrap(), Arc::default());
+        step.add_jobset(jobset.clone());
+        step
+    }
+
+    /// The drv name and queue features of every step `process` offers.
+    async fn offered(
+        queues: &Queues,
+        extra: &[ExtraQueue],
+        metrics: &crate::state::metrics::PromMetrics,
+    ) -> Vec<(String, Vec<String>)> {
         let seen = parking_lot::Mutex::new(Vec::new());
         queues
             .process(
@@ -794,19 +817,50 @@ mod tests {
                     ));
                     Ok(crate::state::RealiseStepResult::None)
                 },
-                |_| true,
+                |_, _| true,
+                extra,
+                metrics,
+            )
+            .await;
+        let mut seen = seen.into_inner();
+        seen.sort();
+        seen
+    }
+
+    #[tokio::test]
+    async fn step_needed_by_main_build_leaves_extra_queue() {
+        let extra = [ofborg_queue()];
+        let pr_jobset = Arc::new(Jobset::new(1, "ofborg", "nixpkgs"));
+        let main_jobset = Arc::new(Jobset::new(2, "nixpkgs", "trunk"));
+        let pr = step("pr", &pr_jobset);
+        let shared = step("shared", &pr_jobset);
+        assert_eq!(ExtraQueue::for_step(&extra, &shared), Some(&extra[0]));
+
+        let queues = Queues::new();
+        let metrics = crate::state::metrics::PromMetrics::new().unwrap();
+        queues
+            .insert_new_jobs(
+                "ofborg",
+                "x86_64-linux",
+                vec![StepInfo::new(pr), StepInfo::new(shared.clone())],
+                &jiff::Timestamp::now(),
+                StepSortFn::Legacy,
                 &metrics,
             )
             .await;
 
-        let mut seen = seen.into_inner();
-        seen.sort();
+        // A main build now needs `shared`, so it must not be dispatched with
+        // the extra queue's features.
+        shared.add_jobset(main_jobset);
+        assert_eq!(ExtraQueue::for_step(&extra, &shared), None);
+        let pr_offer = ("pr.drv".to_owned(), vec!["ofborg".to_owned()]);
+        assert_eq!(offered(&queues, &extra, &metrics).await, [pr_offer.clone()]);
+
+        queues.rehome(&extra, StepSortFn::Legacy).await;
         assert_eq!(
-            seen,
-            [
-                ("main.drv".to_owned(), vec![]),
-                ("ofborg.drv".to_owned(), vec!["ofborg".to_owned()]),
-            ]
+            offered(&queues, &extra, &metrics).await,
+            [pr_offer, ("shared.drv".to_owned(), vec![])]
         );
+        assert!(queues.inner.read().await.inner[MAIN_QUEUE].contains_key("x86_64-linux"));
     }
 }

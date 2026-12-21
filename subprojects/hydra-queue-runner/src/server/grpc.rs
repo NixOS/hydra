@@ -1,31 +1,20 @@
 use std::sync::Arc;
 
 use harmonia_store_path::StorePath;
-/// Errors from gRPC server setup and serving.
-#[derive(Debug, thiserror::Error)]
-pub enum ServerError {
-    #[error("gRPC transport error")]
-    Transport(#[from] tonic::transport::Error),
-    #[error("loading mTLS certificate and identity")]
-    Mtls(#[from] crate::config::ConfigError),
-    #[error("reflection service: {0}")]
-    Reflection(#[from] tonic_reflection::server::Error),
-}
 use tokio::sync::mpsc;
 use tonic::service::interceptor::InterceptedService;
-use tower::ServiceBuilder;
 use tracing::Instrument as _;
 
-use crate::config::TokenEntry;
 use crate::state::{Machine, MachineMessage, State};
 use hydra_proto::ProtoStorePath;
 use hydra_proto::{
-    BuildResultInfo, BuilderRequest, CreateBuildRequest, JoinResponse, LogChunk,
-    MultipartPartsRequest, MultipartPartsResponse, PROTO_API_VERSION, PresignedUploadComplete,
-    PresignedUrlRequest, PresignedUrlResponse, RunnerRequest, SimplePingMessage, StepUpdate,
-    VersionCheckRequest, VersionCheckResponse, builder_request,
+    BuildResultInfo, BuilderRequest, JoinResponse, LogChunk, MultipartPartsRequest,
+    MultipartPartsResponse, PROTO_API_VERSION, PresignedUploadComplete, PresignedUrlRequest,
+    PresignedUrlResponse, RunnerRequest, SimplePingMessage, StepUpdate, VersionCheckRequest,
+    VersionCheckResponse, builder_request,
     runner_service_server::{RunnerService, RunnerServiceServer},
 };
+use server_utils::{Listener, ServeError, TokenAuth, TokenEntry, TokenList};
 
 fn presigned_upload_to_proto(p: binary_cache::PresignedUpload) -> hydra_proto::PresignedUpload {
     hydra_proto::PresignedUpload {
@@ -80,9 +69,6 @@ type OpenTunnelResponseStream =
 type FetchPathsResponseStream = std::pin::Pin<
     Box<dyn futures::Stream<Item = Result<hydra_proto::AddToStoreRequest, tonic::Status>> + Send>,
 >;
-type SubscribeBuildEventsResponseStream = std::pin::Pin<
-    Box<dyn futures::Stream<Item = Result<hydra_proto::BuildEvent, tonic::Status>> + Send>,
->;
 type CompressionDecoder<R> = async_compression::tokio::bufread::ZstdDecoder<R>;
 
 // there is no reason to make this configurable, it only exists so we ensure the channel is not
@@ -126,31 +112,14 @@ fn handle_message(state: &Arc<State>, msg: builder_request::Message) {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct CheckAuthInterceptor {
-    config: crate::config::App,
-}
+/// Tokens are hot-reloaded with the config.
+impl TokenList for crate::config::App {
+    fn enabled(&self) -> bool {
+        self.has_token_list()
+    }
 
-impl tonic::service::Interceptor for CheckAuthInterceptor {
-    fn call(&mut self, mut req: tonic::Request<()>) -> Result<tonic::Request<()>, tonic::Status> {
-        if self.config.has_token_list() {
-            let token = req
-                .metadata()
-                .get("authorization")
-                .and_then(|t| t.to_str().ok())
-                .and_then(|t| t.strip_prefix("Bearer "))
-                .ok_or_else(|| tonic::Status::unauthenticated("No valid auth token"))?;
-
-            match self.config.find_token_entry(token) {
-                Some(entry) => {
-                    req.extensions_mut().insert(entry);
-                    Ok(req)
-                }
-                None => Err(tonic::Status::unauthenticated("No valid auth token")),
-            }
-        } else {
-            Ok(req)
-        }
+    fn find(&self, token: &str) -> Option<TokenEntry> {
+        self.find_token_entry(token)
     }
 }
 
@@ -161,125 +130,21 @@ pub struct Server {
 }
 
 impl Server {
-    /// Serve on a pre-bound TCP listener.
     #[tracing::instrument(skip(listener, state), err)]
-    pub async fn run(
-        listener: tokio::net::TcpListener,
-        state: Arc<State>,
-    ) -> Result<(), ServerError> {
-        let stream = tokio_stream::wrappers::TcpListenerStream::new(listener);
-        Self::serve_incoming(stream, state).await
-    }
-
-    /// Serve on a Unix socket listener.
-    #[tracing::instrument(skip(listener, state), err)]
-    pub async fn run_unix(
-        listener: tokio::net::UnixListener,
-        state: Arc<State>,
-    ) -> Result<(), ServerError> {
-        let stream = tokio_stream::wrappers::UnixListenerStream::new(listener);
-        Self::serve_incoming(stream, state).await
-    }
-
-    async fn serve_incoming<S, IO, IE>(incoming: S, state: Arc<State>) -> Result<(), ServerError>
-    where
-        S: futures_util::Stream<Item = Result<IO, IE>>,
-        IO: tokio::io::AsyncRead
-            + tokio::io::AsyncWrite
-            + tonic::transport::server::Connected
-            + Unpin
-            + Send
-            + 'static,
-        // Required by tonic's `serve_with_incoming` API. We cannot replace this bound with
-        // something else.
-        IE: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
+    pub async fn run(listener: Listener, state: Arc<State>) -> Result<(), ServeError> {
         let service = RunnerServiceServer::new(Self {
             state: state.clone(),
         })
-        .max_decoding_message_size(50 * 1024 * 1024)
-        .max_encoding_message_size(50 * 1024 * 1024);
-        let intercepted_service = InterceptedService::new(
-            service,
-            CheckAuthInterceptor {
-                config: state.config.clone(),
-            },
-        );
-
-        let mut server = tonic::transport::Server::builder().layer(
-            ServiceBuilder::new()
-                .layer(
-                    tower_http::trace::TraceLayer::new_for_grpc().make_span_with(
-                        tower_http::trace::DefaultMakeSpan::new()
-                            .level(tracing::Level::INFO)
-                            .include_headers(false),
-                    ),
-                )
-                .map_request(hydra_tracing::propagate::accept_trace),
-        );
-
-        if state.mtls.enabled() {
-            tracing::info!("Using mtls");
-            let (client_ca_cert, server_identity) = state.mtls.get().await?;
-
-            let tls = tonic::transport::ServerTlsConfig::new()
-                .identity(server_identity)
-                .client_ca_root(client_ca_cert);
-            server = server.tls_config(tls)?;
-        }
-        let reflection_service = tonic_reflection::server::Builder::configure()
-            .register_encoded_file_descriptor_set(hydra_proto::FILE_DESCRIPTOR_SET)
-            .build_v1()?;
-
-        let (_health_reporter, health_service) = tonic_health::server::health_reporter();
-        server
-            .add_service(health_service)
-            .add_service(reflection_service)
-            .add_service(intercepted_service)
-            .serve_with_incoming(incoming)
-            .await?;
-
-        Ok(())
-    }
-}
-
-fn check_build_injection(req: &tonic::Request<impl Sized>) -> Result<(), tonic::Status> {
-    match req.extensions().get::<TokenEntry>() {
-        None => Ok(()),
-        Some(entry) if entry.allow_build_injection => Ok(()),
-        Some(_) => Err(tonic::Status::permission_denied(
-            "token is not allowed to inject builds",
-        )),
-    }
-}
-
-/// Convert an internal event into its wire form.
-fn build_event_to_proto(event: &crate::state::BuildEvent) -> hydra_proto::BuildEvent {
-    use crate::state::BuildEventKind;
-    use hydra_proto::build_event::Event;
-
-    let inner = match &event.kind {
-        BuildEventKind::Queued => Event::Queued(hydra_proto::BuildQueued {}),
-        BuildEventKind::Running {
-            machine,
-            step_status,
-        } => Event::Running(hydra_proto::BuildRunning {
-            machine: machine.clone(),
-            step_status: hydra_proto::StepStatus::from(*step_status).into(),
-        }),
-        BuildEventKind::Finished { status, machine } => {
-            Event::Finished(hydra_proto::BuildFinished {
-                status: hydra_proto::build_finished::Status::from(*status).into(),
-                machine: machine.clone().unwrap_or_default(),
-            })
-        }
-    };
-
-    hydra_proto::BuildEvent {
-        build_id: event.build_id,
-        jobset_id: event.jobset_id,
-        drv_path: event.drv_path.clone(),
-        event: Some(inner),
+        .max_decoding_message_size(hydra_proto::MAX_MESSAGE_SIZE)
+        .max_encoding_message_size(hydra_proto::MAX_MESSAGE_SIZE);
+        let service = InterceptedService::new(service, TokenAuth(state.config.clone()));
+        server_utils::serve(
+            listener,
+            tonic::service::Routes::new(service),
+            &state.mtls,
+            hydra_proto::FILE_DESCRIPTOR_SET,
+        )
+        .await
     }
 }
 
@@ -287,7 +152,6 @@ fn build_event_to_proto(event: &crate::state::BuildEvent) -> hydra_proto::BuildE
 impl RunnerService for Server {
     type OpenTunnelStream = OpenTunnelResponseStream;
     type FetchPathsStream = FetchPathsResponseStream;
-    type SubscribeBuildEventsStream = SubscribeBuildEventsResponseStream;
 
     #[tracing::instrument(skip(self, req), err)]
     async fn check_version(
@@ -339,7 +203,6 @@ impl RunnerService for Server {
     ) -> BuilderResult<Self::OpenTunnelStream> {
         use tokio_stream::StreamExt as _;
 
-        // Extract token entry before consuming req
         let token_entry = req.extensions().get::<TokenEntry>().cloned();
 
         let mut stream = req.into_inner();
@@ -369,47 +232,30 @@ impl RunnerService for Server {
             return Err(tonic::Status::invalid_argument("No Ping message was sent"));
         };
 
-        // Validate claimed features against token restrictions
+        // Reject a builder claiming features its token does not allow.
         if let Some(entry) = &token_entry {
-            if let Some(allowed) = &entry.allowed_supported_features {
-                let has_disallowed = machine
-                    .supported_features
-                    .iter()
-                    .any(|f| !allowed.contains(f));
-                if has_disallowed {
-                    let disallowed: Vec<&String> = machine
-                        .supported_features
-                        .iter()
-                        .filter(|f| !allowed.contains(f))
-                        .collect();
+            for (kind, claimed, allowed) in [
+                (
+                    "supported",
+                    &machine.supported_features[..],
+                    &entry.allowed_supported_features,
+                ),
+                (
+                    "mandatory",
+                    &machine.mandatory_features[..],
+                    &entry.allowed_mandatory_features,
+                ),
+            ] {
+                let disallowed = TokenEntry::disallowed(claimed, allowed.as_deref());
+                if !disallowed.is_empty() {
                     tracing::error!(
-                        "Machine {} claims disallowed supported_features: {disallowed:?}. Allowed: {allowed:?}",
+                        "Machine {} claims disallowed {kind}_features: {disallowed:?}. Allowed: {:?}",
                         machine.hostname,
+                        allowed.as_deref().unwrap_or_default(),
                     );
-                    return Err(tonic::Status::permission_denied(
-                        "Token does not allow one or more claimed supported features",
-                    ));
-                }
-            }
-
-            if let Some(allowed) = &entry.allowed_mandatory_features {
-                let has_disallowed = machine
-                    .mandatory_features
-                    .iter()
-                    .any(|f| !allowed.contains(f));
-                if has_disallowed {
-                    let disallowed: Vec<&String> = machine
-                        .mandatory_features
-                        .iter()
-                        .filter(|f| !allowed.contains(f))
-                        .collect();
-                    tracing::error!(
-                        "Machine {} claims disallowed mandatory_features: {disallowed:?}. Allowed: {allowed:?}",
-                        machine.hostname,
-                    );
-                    return Err(tonic::Status::permission_denied(
-                        "Token does not allow one or more claimed mandatory features",
-                    ));
+                    return Err(tonic::Status::permission_denied(format!(
+                        "Token does not allow one or more claimed {kind} features"
+                    )));
                 }
             }
         }
@@ -1036,98 +882,5 @@ impl RunnerService for Server {
         );
 
         Ok(tonic::Response::new(hydra_proto::Empty {}))
-    }
-
-    #[tracing::instrument(skip(self, req), err)]
-    async fn create_build(
-        &self,
-        req: tonic::Request<CreateBuildRequest>,
-    ) -> BuilderResult<hydra_proto::CreateBuildResponse> {
-        use std::collections::HashMap;
-
-        check_build_injection(&req)?;
-
-        let req = req.into_inner();
-        let paths: Vec<_> = req.drv_paths.into_iter().map(|p| p.0).collect();
-        let build_ids = self
-            .state
-            .queue_builds(req.jobset_id, &paths)
-            .await
-            .map_err(|e| {
-                tracing::error!("Failed to create builds: {e}");
-                tonic::Status::internal(e.to_string())
-            })?;
-        Ok(tonic::Response::new(hydra_proto::CreateBuildResponse {
-            build_ids: build_ids.into_iter().collect::<HashMap<_, _>>(),
-        }))
-    }
-
-    #[tracing::instrument(skip(self, req), err)]
-    async fn subscribe_build_events(
-        &self,
-        req: tonic::Request<hydra_proto::SubscribeBuildEventsRequest>,
-    ) -> BuilderResult<Self::SubscribeBuildEventsStream> {
-        check_build_injection(&req)?;
-
-        let jobset_ids = req.into_inner().jobset_ids;
-        let mut rx = self.state.build_events.subscribe();
-        let state = self.state.clone();
-
-        state
-            .metrics
-            .ofborg_build_event_subscribers
-            .set(i64::try_from(state.build_events.subscriber_count()).unwrap_or(i64::MAX));
-        tracing::info!(
-            "new build event subscriber jobset_ids={jobset_ids:?} total={}",
-            state.build_events.subscriber_count()
-        );
-
-        let (tx, out_rx) = mpsc::channel::<Result<hydra_proto::BuildEvent, tonic::Status>>(128);
-
-        tokio::spawn(async move {
-            loop {
-                let msg = match rx.recv().await {
-                    Ok(event) => {
-                        if !jobset_ids.is_empty() && !jobset_ids.contains(&event.jobset_id) {
-                            continue;
-                        }
-                        Ok(build_event_to_proto(&event))
-                    }
-                    // The subscriber is too slow. Tell it so it can reconcile,
-                    // rather than tearing the stream down or — worse — letting
-                    // it believe it saw everything.
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(dropped)) => {
-                        tracing::warn!("build event subscriber lagged, dropped={dropped}");
-                        state.metrics.ofborg_build_events_dropped.inc_by(dropped);
-                        Ok(hydra_proto::BuildEvent {
-                            build_id: 0,
-                            jobset_id: 0,
-                            drv_path: String::new(),
-                            event: Some(hydra_proto::build_event::Event::Lagged(
-                                hydra_proto::BuildEventsLagged { dropped },
-                            )),
-                        })
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                };
-
-                // A send error means the client hung up.
-                if tx.send(msg).await.is_err() {
-                    break;
-                }
-            }
-
-            // `subscriber_count()` still counts this receiver until it drops at
-            // the end of this task, hence the -1.
-            state.metrics.ofborg_build_event_subscribers.set(
-                i64::try_from(state.build_events.subscriber_count().saturating_sub(1)).unwrap_or(0),
-            );
-            tracing::info!("build event subscriber disconnected");
-        });
-
-        Ok(tonic::Response::new(
-            Box::pin(tokio_stream::wrappers::ReceiverStream::new(out_rx))
-                as Self::SubscribeBuildEventsStream,
-        ))
     }
 }

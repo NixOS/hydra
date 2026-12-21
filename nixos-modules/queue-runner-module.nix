@@ -15,6 +15,7 @@ let
   format = pkgs.formats.toml { };
 
   otel = import ./otel.nix { inherit lib; };
+  grpc = import ./grpc.nix { inherit lib; };
 
   # systemd passes secrets in as credentials, so only the queue runner can
   # read them. Every store URI it uploads to gets the signing keys' paths.
@@ -171,7 +172,7 @@ in
               default = 5;
             };
             tokenPaths = lib.mkOption {
-              description = "List of paths of allowed authentication tokens.";
+              description = "Paths of token files builders may authenticate with. A file holds a plain token, or TOML with `token` and optional `allowed_supported_features` / `allowed_mandatory_features` lists.";
               type = lib.types.nullOr (lib.types.listOf lib.types.path);
               default = null;
             };
@@ -253,19 +254,32 @@ in
               type = lib.types.ints.unsigned;
               default = 60 * 24 * 60 * 60;
             };
-            ofborg = lib.mkOption {
-              description = "Marks one jobset as ofborg's. Its builds are scheduled through a separate queue, and their lifecycle is streamed to subscribers of the `SubscribeBuildEvents` rpc.";
-              type = lib.types.nullOr (
+            extraQueues = lib.mkOption {
+              description = ''
+                Separate queues for the steps of some jobsets, e.g. untrusted PR builds. Every step in
+                such a queue also requires the queue's `features`, so only builders supporting them get it.
+                Declare them as mandatory features on the dedicated builders to keep main queue steps off
+                those builders. A step that another jobset also needs stays in the main queue.
+              '';
+              type = lib.types.listOf (
                 lib.types.submodule {
                   options = {
-                    jobsetId = lib.mkOption {
-                      description = "Id of the jobset ofborg injects its builds into.";
-                      type = lib.types.int;
+                    name = lib.mkOption {
+                      description = "Queue name, used in stats and metrics. `main` is reserved.";
+                      type = lib.types.singleLineStr;
+                    };
+                    jobsets = lib.mkOption {
+                      description = "Jobsets whose steps go to this queue, written `project:jobset`.";
+                      type = lib.types.listOf lib.types.singleLineStr;
+                    };
+                    features = lib.mkOption {
+                      description = "Features every step in this queue also requires.";
+                      type = lib.types.listOf lib.types.singleLineStr;
                     };
                   };
                 }
               );
-              default = null;
+              default = [ ];
             };
           };
         };
@@ -276,30 +290,9 @@ in
         description = "gRPC listener options";
         default = { };
         type = lib.types.submodule {
-          options = {
-            address = lib.mkOption {
-              type = lib.types.singleLineStr;
-              default = "[::1]";
-              description = "The IP address the gRPC listener should bind to.";
-            };
-
-            port = lib.mkOption {
-              description = "Which gRPC port this app should listen on.";
-              type = lib.types.port;
-              default = 50051;
-            };
-
-            unixSocket = lib.mkOption {
-              description = ''
-                Listen on this Unix socket instead of `address`/`port`, e.g. behind a
-                reverse proxy. Set `SocketUser`, `SocketGroup` and `SocketMode` in
-                `systemd.sockets.hydra-queue-runner-dev-grpc.socketConfig` to control its
-                ownership and mode.
-              '';
-              type = lib.types.nullOr lib.types.path;
-              default = null;
-              example = "/run/hydra-queue-runner-grpc.sock";
-            };
+          options = grpc.listenerOptions {
+            unit = "hydra-queue-runner-dev";
+            port = 50051;
           };
         };
       };
@@ -324,28 +317,7 @@ in
         };
       };
 
-      mtls = lib.mkOption {
-        description = "mtls options";
-        default = null;
-        type = lib.types.nullOr (
-          lib.types.submodule {
-            options = {
-              serverCertPath = lib.mkOption {
-                description = "Server certificate path";
-                type = lib.types.path;
-              };
-              serverKeyPath = lib.mkOption {
-                description = "Server key path";
-                type = lib.types.path;
-              };
-              clientCaCertPath = lib.mkOption {
-                description = "Client ca certificate path";
-                type = lib.types.path;
-              };
-            };
-          }
-        );
-      };
+      mtls = grpc.mtlsOption;
 
       minimumDiskFree = lib.mkOption {
         type = lib.types.int;
@@ -477,19 +449,10 @@ in
             "${cfg.package}/bin/hydra-queue-runner"
             "--rest-bind"
             "-"
-            "--grpc-bind"
-            "-"
             "--config-path"
             "/etc/hydra/queue-runner.toml"
           ]
-          ++ lib.optionals (cfg.mtls != null) [
-            "--server-cert-path"
-            cfg.mtls.serverCertPath
-            "--server-key-path"
-            cfg.mtls.serverKeyPath
-            "--client-ca-cert-path"
-            cfg.mtls.clientCaCertPath
-          ]
+          ++ grpc.args cfg.mtls
         );
         ExecReload = "${pkgs.util-linux}/bin/kill -HUP $MAINPID";
         LoadCredential =
@@ -558,14 +521,10 @@ in
       };
     };
 
-    systemd.sockets.hydra-queue-runner-dev-grpc = {
+    systemd.sockets.hydra-queue-runner-dev-grpc = grpc.socket {
+      unit = "hydra-queue-runner-dev";
       description = "Hydra Queue Runner gRPC socket";
-      wantedBy = [ "sockets.target" ];
-      socketConfig = {
-        ListenStream = lib.defaultTo "${cfg.grpc.address}:${toString cfg.grpc.port}" cfg.grpc.unixSocket;
-        FileDescriptorName = "grpc";
-        Service = "hydra-queue-runner-dev.service";
-      };
+      listener = cfg.grpc;
     };
 
     # If there is less than a certain amount of free disk space, stop

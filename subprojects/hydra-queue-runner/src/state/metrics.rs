@@ -59,9 +59,6 @@ pub struct PromMetrics {
     pub nr_overflow_copies_succeeded: prometheus::IntCounter, // hydraqueuerunner_overflow_copies_succeeded
     pub nr_overflow_copies_failed: prometheus::IntCounter, // hydraqueuerunner_overflow_copies_failed
 
-    pub ofborg_build_event_subscribers: prometheus::IntGauge, // hydraqueuerunner_ofborg_build_event_subscribers
-    pub ofborg_build_events_dropped: prometheus::IntCounter, // hydraqueuerunner_ofborg_build_events_dropped_total
-
     // Per-machine-type metrics
     pub runnable_per_machine_type: prometheus::IntGaugeVec, // hydraqueuerunner_machine_type_runnable
     pub running_per_machine_type: prometheus::IntGaugeVec,  // hydraqueuerunner_machine_type_running
@@ -334,17 +331,6 @@ impl PromMetrics {
             "hydraqueuerunner_overflow_copies_failed_total",
             "Copies from the overflow store to the default store that failed",
         ))?;
-
-        let ofborg_build_event_subscribers =
-            prometheus::IntGauge::with_opts(prometheus::Opts::new(
-                "hydraqueuerunner_ofborg_build_event_subscribers",
-                "Number of clients subscribed to the ofborg build event stream.",
-            ))?;
-        let ofborg_build_events_dropped =
-            prometheus::IntCounter::with_opts(prometheus::Opts::new(
-                "hydraqueuerunner_ofborg_build_events_dropped_total",
-                "Number of ofborg build events dropped because a subscriber fell behind.",
-            ))?;
 
         // Per-machine-type metrics
         let runnable_per_machine_type = prometheus::IntGaugeVec::new(
@@ -797,8 +783,6 @@ impl PromMetrics {
         r.register(Box::new(nr_overflow_copies_queued.clone()))?;
         r.register(Box::new(nr_overflow_copies_succeeded.clone()))?;
         r.register(Box::new(nr_overflow_copies_failed.clone()))?;
-        r.register(Box::new(ofborg_build_event_subscribers.clone()))?;
-        r.register(Box::new(ofborg_build_events_dropped.clone()))?;
 
         // Per-machine-type metrics
         r.register(Box::new(runnable_per_machine_type.clone()))?;
@@ -924,8 +908,6 @@ impl PromMetrics {
             nr_overflow_copies_queued,
             nr_overflow_copies_succeeded,
             nr_overflow_copies_failed,
-            ofborg_build_event_subscribers,
-            ofborg_build_events_dropped,
 
             // Per-machine-type metrics
             runnable_per_machine_type,
@@ -1070,39 +1052,23 @@ impl PromMetrics {
         self.avg_runnable_time_per_machine_type.reset();
         self.wait_time_per_machine_type.reset();
         self.unfinished_per_machine_type.reset();
-        for queue_type in state.config.queue_types() {
-            let name = queue_type.as_str();
-            for (t, s) in state.queues.get_stats_per_queue(queue_type).await {
-                let labels = [name, t.as_str()];
-                if let Ok(v) = i64::try_from(s.total_runnable) {
-                    self.runnable_per_machine_type
-                        .with_label_values(&labels)
-                        .set(v);
-                }
-                if let Ok(v) = i64::try_from(s.active_runnable) {
-                    self.running_per_machine_type
-                        .with_label_values(&labels)
-                        .set(v);
-                }
-                if let Ok(v) = i64::try_from(s.nr_runnable_waiting) {
-                    self.waiting_per_machine_type
-                        .with_label_values(&labels)
-                        .set(v);
-                }
-                if let Ok(v) = i64::try_from(s.nr_runnable_disabled) {
-                    self.disabled_per_machine_type
-                        .with_label_values(&labels)
-                        .set(v);
-                }
-                if let Ok(v) = i64::try_from(s.avg_runnable_time) {
-                    self.avg_runnable_time_per_machine_type
-                        .with_label_values(&labels)
-                        .set(v);
-                }
-                if let Ok(v) = i64::try_from(s.wait_time) {
-                    self.wait_time_per_machine_type
-                        .with_label_values(&labels)
-                        .set(v);
+        for (name, queues) in state.queues.get_stats_per_queue().await {
+            for (t, s) in queues {
+                let labels = [name.as_str(), t.as_str()];
+                for (gauge, value) in [
+                    (&self.runnable_per_machine_type, s.total_runnable),
+                    (&self.running_per_machine_type, s.active_runnable),
+                    (&self.waiting_per_machine_type, s.nr_runnable_waiting),
+                    (&self.disabled_per_machine_type, s.nr_runnable_disabled),
+                    (
+                        &self.avg_runnable_time_per_machine_type,
+                        s.avg_runnable_time,
+                    ),
+                    (&self.wait_time_per_machine_type, s.wait_time),
+                ] {
+                    if let Ok(v) = i64::try_from(value) {
+                        gauge.with_label_values(&labels).set(v);
+                    }
                 }
             }
         }

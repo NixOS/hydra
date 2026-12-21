@@ -1,10 +1,9 @@
 use std::sync::Arc;
 
+use server_utils::TokenEntry;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    #[error("missing option: {0}")]
-    MissingOption(&'static str),
-
     #[error("invalid option: {0}")]
     InvalidOption(&'static str),
 
@@ -20,11 +19,8 @@ pub enum ConfigError {
     #[error("reading configuration file")]
     Io(#[from] std::io::Error),
 
-    #[error("reading token file")]
-    TokenFile(#[source] std::io::Error),
-
-    #[error("token file `{0}` is empty")]
-    EmptyTokenFile(std::path::PathBuf),
+    #[error(transparent)]
+    Auth(#[from] server_utils::Error),
 
     #[error("{context}")]
     Toml {
@@ -35,59 +31,6 @@ pub enum ConfigError {
 
     #[error("preparing configuration")]
     Prepare(#[source] Box<ConfigError>),
-}
-
-/// mTLS material the gRPC server needs. The binary builds this from its
-/// CLI arguments; keeping it clap-free is what lets the library compile
-/// without depending on argument parsing.
-#[derive(Debug, Clone, Default)]
-pub struct MtlsConfig {
-    pub server_cert_path: Option<std::path::PathBuf>,
-    pub server_key_path: Option<std::path::PathBuf>,
-    pub client_ca_cert_path: Option<std::path::PathBuf>,
-}
-
-impl MtlsConfig {
-    #[must_use]
-    pub const fn enabled(&self) -> bool {
-        self.server_cert_path.is_some()
-            && self.server_key_path.is_some()
-            && self.client_ca_cert_path.is_some()
-    }
-
-    #[must_use]
-    pub const fn configured_correctly(&self) -> bool {
-        self.enabled()
-            || (self.server_cert_path.is_none()
-                && self.server_key_path.is_none()
-                && self.client_ca_cert_path.is_none())
-    }
-
-    #[tracing::instrument(skip(self), err)]
-    pub async fn get(
-        &self,
-    ) -> Result<(tonic::transport::Certificate, tonic::transport::Identity), ConfigError> {
-        let server_cert_path = self
-            .server_cert_path
-            .as_deref()
-            .ok_or(ConfigError::MissingOption("server_cert_path"))?;
-        let server_key_path = self
-            .server_key_path
-            .as_deref()
-            .ok_or(ConfigError::MissingOption("server_key_path"))?;
-
-        let client_ca_cert_path = self
-            .client_ca_cert_path
-            .as_deref()
-            .ok_or(ConfigError::MissingOption("client_ca_cert_path"))?;
-        let client_ca_cert = fs_err::tokio::read_to_string(client_ca_cert_path).await?;
-        let client_ca_cert = tonic::transport::Certificate::from_pem(client_ca_cert);
-
-        let server_cert = fs_err::tokio::read_to_string(server_cert_path).await?;
-        let server_key = fs_err::tokio::read_to_string(server_key_path).await?;
-        let server_identity = tonic::transport::Identity::from_pem(server_cert, server_key);
-        Ok((client_ca_cert, server_identity))
-    }
 }
 
 fn default_data_dir() -> std::path::PathBuf {
@@ -314,30 +257,47 @@ struct AppConfig {
     presence_cache_ttl_in_s: u64,
 
     #[serde(default)]
-    ofborg: Option<OfborgConfig>,
+    extra_queues: Vec<ExtraQueue>,
 }
 
-/// Builds of this jobset are scheduled through the ofborg queue.
-#[derive(Debug, serde::Deserialize, Clone, Copy)]
-#[serde(deny_unknown_fields)]
-#[serde(rename_all = "camelCase")]
-pub struct OfborgConfig {
-    pub jobset_id: i32,
-}
-
-/// A token entry with optional feature restrictions.
-/// If `allowed_supported_features` or `allowed_mandatory_features` is `None`,
-/// the token is unrestricted for that category (full access).
-/// If `Some(vec![])`, no features of that category are allowed.
+/// A separate queue for the steps of some jobsets, e.g. untrusted PR builds.
+/// Every step in it also requires `features`, so only builders supporting
+/// them get it. A step that another jobset also needs stays in the main queue.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-pub struct TokenEntry {
-    pub token: String,
-    #[serde(default)]
-    pub allowed_supported_features: Option<Vec<String>>,
-    #[serde(default)]
-    pub allowed_mandatory_features: Option<Vec<String>>,
-    #[serde(default)]
-    pub allow_build_injection: bool,
+#[serde(deny_unknown_fields)]
+pub struct ExtraQueue {
+    pub name: String,
+    /// `project:jobset` names.
+    pub jobsets: Vec<String>,
+    pub features: Vec<String>,
+}
+
+impl ExtraQueue {
+    /// Whether `step` has at least one jobset and all of them belong to this queue.
+    #[must_use]
+    pub fn owns(&self, step: &crate::state::Step) -> bool {
+        step.all_jobsets_in(&self.jobsets)
+    }
+
+    /// The extra queue owning `step`, `None` for the main queue.
+    #[must_use]
+    pub fn for_step<'a>(queues: &'a [Self], step: &crate::state::Step) -> Option<&'a Self> {
+        queues.iter().find(|q| q.owns(step))
+    }
+
+    fn validate(queues: &[Self]) -> Result<(), ConfigError> {
+        for (i, q) in queues.iter().enumerate() {
+            if q.name == crate::state::MAIN_QUEUE {
+                return Err(ConfigError::InvalidOption(
+                    "extraQueues: `main` is the default queue's name",
+                ));
+            }
+            if queues[..i].iter().any(|o| o.name == q.name) {
+                return Err(ConfigError::InvalidOption("extraQueues: duplicate name"));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Prepared configuration of the application
@@ -376,7 +336,7 @@ pub struct PreparedApp {
     pub forced_substituters: Vec<String>,
     pub overflow_store: Option<OverflowStore>,
     pub presence_cache_ttl: std::time::Duration,
-    ofborg: Option<OfborgConfig>,
+    extra_queues: Arc<[ExtraQueue]>,
 }
 
 impl TryFrom<AppConfig> for PreparedApp {
@@ -411,7 +371,9 @@ impl TryFrom<AppConfig> for PreparedApp {
             overflow.validate()?;
         }
 
-        let token_list = load_token_list(val.token_paths.as_deref())?;
+        ExtraQueue::validate(&val.extra_queues)?;
+
+        let token_list = server_utils::load_token_list(val.token_paths.as_deref())?;
 
         Ok(Self {
             hydra_data_dir: val.hydra_data_dir,
@@ -470,40 +432,9 @@ impl TryFrom<AppConfig> for PreparedApp {
             forced_substituters: val.forced_substituters,
             overflow_store: val.overflow_store,
             presence_cache_ttl: std::time::Duration::from_secs(val.presence_cache_ttl_in_s),
-            ofborg: val.ofborg,
+            extra_queues: val.extra_queues.into(),
         })
     }
-}
-
-/// Reads the configured gRPC auth tokens.
-///
-/// A token file is either a TOML [`TokenEntry`] or a plain-text token.
-///
-/// Fails closed: if token paths are configured, every file must be readable
-/// and non-empty. A broken token file must never silently disable authentication.
-fn load_token_list(
-    paths: Option<&[std::path::PathBuf]>,
-) -> Result<Option<Vec<TokenEntry>>, ConfigError> {
-    let Some(paths) = paths else {
-        return Ok(None);
-    };
-    paths
-        .iter()
-        .map(|p| {
-            let content = fs_err::read_to_string(p).map_err(ConfigError::TokenFile)?;
-            let entry = toml::from_str::<TokenEntry>(&content).unwrap_or_else(|_| TokenEntry {
-                token: content.trim().to_owned(),
-                allowed_supported_features: None,
-                allowed_mandatory_features: None,
-                allow_build_injection: false,
-            });
-            if entry.token.trim().is_empty() {
-                return Err(ConfigError::EmptyTokenFile(p.clone()));
-            }
-            Ok(entry)
-        })
-        .collect::<Result<_, _>>()
-        .map(Some)
 }
 
 fn error_chain(e: &dyn std::error::Error) -> String {
@@ -718,33 +649,14 @@ impl App {
     }
 
     #[must_use]
-    pub fn check_if_contains_token(&self, token: &str) -> bool {
-        self.find_token_entry(token).is_some()
-    }
-
-    #[must_use]
     pub fn get_enable_fod_checker(&self) -> bool {
         let inner = self.inner.load();
         inner.enable_fod_checker
     }
 
     #[must_use]
-    pub fn get_ofborg_config(&self) -> Option<OfborgConfig> {
-        self.inner.load().ofborg
-    }
-
-    #[must_use]
-    pub fn is_ofborg_jobset(&self, jobset_id: i32) -> bool {
-        self.get_ofborg_config()
-            .is_some_and(|c| c.jobset_id == jobset_id)
-    }
-
-    /// Queues in use: ofborg only when it is configured.
-    pub fn queue_types(&self) -> impl Iterator<Item = crate::state::QueueType> {
-        let ofborg = self.get_ofborg_config().is_some();
-        crate::state::QueueType::ALL
-            .into_iter()
-            .filter(move |t| ofborg || *t == crate::state::QueueType::Main)
+    pub fn get_extra_queues(&self) -> Arc<[ExtraQueue]> {
+        self.inner.load().extra_queues.clone()
     }
 
     #[must_use]
@@ -792,79 +704,16 @@ pub async fn reload(current_config: &App, filepath: &str, state: &Arc<crate::sta
 
 #[cfg(test)]
 mod tests {
-    use super::{ConfigError, error_chain, load_token_list};
-
-    fn write_token(dir: &tempfile::TempDir, name: &str, content: &str) -> std::path::PathBuf {
-        let path = dir.path().join(name);
-        fs_err::write(&path, content).unwrap();
-        path
-    }
-
-    #[test]
-    fn no_token_paths_disables_auth() {
-        assert!(load_token_list(None).unwrap().is_none());
-    }
-
-    #[test]
-    fn empty_token_paths_rejects_everything() {
-        assert_eq!(load_token_list(Some(&[])).unwrap(), Some(vec![]));
-    }
-
-    #[test]
-    fn reads_and_trims_all_tokens() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = [
-            write_token(&dir, "a", "token-a\n"),
-            write_token(&dir, "b", "  token-b  "),
-        ];
-        let tokens: Vec<_> = load_token_list(Some(&paths))
-            .unwrap()
-            .unwrap()
-            .into_iter()
-            .map(|e| e.token)
-            .collect();
-        assert_eq!(tokens, ["token-a", "token-b"]);
-    }
-
-    #[test]
-    fn reads_toml_token_entries() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = [write_token(
-            &dir,
-            "a",
-            "token = \"token-a\"\nallowed_supported_features = [\"kvm\"]\n",
-        )];
-        assert_eq!(
-            load_token_list(Some(&paths)).unwrap(),
-            Some(vec![super::TokenEntry {
-                token: "token-a".to_owned(),
-                allowed_supported_features: Some(vec!["kvm".to_owned()]),
-                allowed_mandatory_features: None,
-                allow_build_injection: false,
-            }])
-        );
-    }
-
-    #[test]
-    fn missing_token_file_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = [
-            write_token(&dir, "a", "token-a"),
-            dir.path().join("does-not-exist"),
-            write_token(&dir, "c", "token-c"),
-        ];
-        assert!(matches!(
-            load_token_list(Some(&paths)),
-            Err(ConfigError::TokenFile(_))
-        ));
-    }
+    use super::{ConfigError, error_chain};
 
     #[test]
     fn error_chain_names_the_token_file() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("does-not-exist");
         let err = ConfigError::Prepare(Box::new(
-            load_token_list(Some(std::slice::from_ref(&missing))).unwrap_err(),
+            server_utils::load_token_list(Some(std::slice::from_ref(&missing)))
+                .unwrap_err()
+                .into(),
         ));
         let msg = error_chain(&err);
         assert!(
@@ -883,19 +732,26 @@ mod tests {
     }
 
     #[test]
-    fn presence_cache_ttl_is_configurable() {
-        let set: super::AppConfig = toml::from_str("presenceCacheTtlInS = 3600").unwrap();
-        assert_eq!(set.presence_cache_ttl_in_s, 3600);
+    fn extra_queues_parse_and_reject_main() {
+        let cfg: super::AppConfig = toml::from_str(
+            r#"
+            [[extraQueues]]
+            name = "ofborg"
+            jobsets = ["ofborg:nixpkgs"]
+            features = ["ofborg"]
+            "#,
+        )
+        .unwrap();
+        assert!(super::ExtraQueue::validate(&cfg.extra_queues).is_ok());
+
+        let mut main = cfg.extra_queues[0].clone();
+        main.name = "main".into();
+        assert!(super::ExtraQueue::validate(&[main]).is_err());
     }
 
     #[test]
-    fn empty_token_file_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let empty = write_token(&dir, "empty", " \n\t\n");
-        let paths = [write_token(&dir, "a", "token-a"), empty.clone()];
-        assert!(matches!(
-            load_token_list(Some(&paths)),
-            Err(ConfigError::EmptyTokenFile(p)) if p == empty
-        ));
+    fn presence_cache_ttl_is_configurable() {
+        let set: super::AppConfig = toml::from_str("presenceCacheTtlInS = 3600").unwrap();
+        assert_eq!(set.presence_cache_ttl_in_s, 3600);
     }
 }
