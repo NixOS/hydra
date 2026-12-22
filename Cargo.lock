@@ -1350,7 +1350,7 @@ dependencies = [
 [[package]]
 name = "harmonia-file-core"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#51ceb6395b2386a8f819e601b11616c657fcca50"
+source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
 dependencies = [
  "serde",
  "serde_json",
@@ -1360,7 +1360,7 @@ dependencies = [
 [[package]]
 name = "harmonia-file-nar"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#51ceb6395b2386a8f819e601b11616c657fcca50"
+source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
 dependencies = [
  "bstr",
  "bytes",
@@ -1384,7 +1384,7 @@ dependencies = [
 [[package]]
 name = "harmonia-protocol"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#51ceb6395b2386a8f819e601b11616c657fcca50"
+source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
 dependencies = [
  "async-stream",
  "bstr",
@@ -1418,7 +1418,7 @@ dependencies = [
 [[package]]
 name = "harmonia-protocol-derive"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#51ceb6395b2386a8f819e601b11616c657fcca50"
+source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1428,7 +1428,7 @@ dependencies = [
 [[package]]
 name = "harmonia-store-aterm"
 version = "0.0.0-alpha.0"
-source = "git+https://github.com/nix-community/harmonia.git#51ceb6395b2386a8f819e601b11616c657fcca50"
+source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
 dependencies = [
  "bytes",
  "harmonia-store-content-address",
@@ -1444,7 +1444,7 @@ dependencies = [
 [[package]]
 name = "harmonia-store-build-result"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#51ceb6395b2386a8f819e601b11616c657fcca50"
+source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
 dependencies = [
  "harmonia-store-derivation",
  "num_enum",
@@ -1454,7 +1454,7 @@ dependencies = [
 [[package]]
 name = "harmonia-store-content-address"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#51ceb6395b2386a8f819e601b11616c657fcca50"
+source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
 dependencies = [
  "data-encoding",
  "derive_more",
@@ -1467,7 +1467,7 @@ dependencies = [
 [[package]]
 name = "harmonia-store-derivation"
 version = "0.0.0-alpha.0"
-source = "git+https://github.com/nix-community/harmonia.git#51ceb6395b2386a8f819e601b11616c657fcca50"
+source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
 dependencies = [
  "bytes",
  "data-encoding",
@@ -1487,7 +1487,7 @@ dependencies = [
 [[package]]
 name = "harmonia-store-nar-info"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#51ceb6395b2386a8f819e601b11616c657fcca50"
+source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
 dependencies = [
  "harmonia-store-content-address",
  "harmonia-store-path",
@@ -1503,7 +1503,7 @@ dependencies = [
 [[package]]
 name = "harmonia-store-path"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#51ceb6395b2386a8f819e601b11616c657fcca50"
+source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
 dependencies = [
  "derive_more",
  "harmonia-utils-base-encoding",
@@ -1516,7 +1516,7 @@ dependencies = [
 [[package]]
 name = "harmonia-store-path-info"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#51ceb6395b2386a8f819e601b11616c657fcca50"
+source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
 dependencies = [
  "harmonia-store-content-address",
  "harmonia-store-path",
@@ -1530,7 +1530,7 @@ dependencies = [
 [[package]]
 name = "harmonia-store-remote"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#51ceb6395b2386a8f819e601b11616c657fcca50"
+source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
 dependencies = [
  "async-stream",
  "futures-core",
@@ -1551,7 +1551,7 @@ dependencies = [
 [[package]]
 name = "harmonia-utils-base-encoding"
 version = "0.0.0-alpha.0"
-source = "git+https://github.com/nix-community/harmonia.git#51ceb6395b2386a8f819e601b11616c657fcca50"
+source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
 dependencies = [
  "data-encoding",
  "derive_more",
@@ -1561,7 +1561,7 @@ dependencies = [
 [[package]]
 name = "harmonia-utils-hash"
 version = "0.0.0-alpha.0"
-source = "git+https://github.com/nix-community/harmonia.git#51ceb6395b2386a8f819e601b11616c657fcca50"
+source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
 dependencies = [
  "aws-lc-rs",
  "blake3",
@@ -1579,7 +1579,7 @@ dependencies = [
 [[package]]
 name = "harmonia-utils-io"
 version = "0.0.0-alpha.0"
-source = "git+https://github.com/nix-community/harmonia.git#51ceb6395b2386a8f819e601b11616c657fcca50"
+source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1593,7 +1593,7 @@ dependencies = [
 [[package]]
 name = "harmonia-utils-signature"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#51ceb6395b2386a8f819e601b11616c657fcca50"
+source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
 dependencies = [
  "data-encoding",
  "ed25519-dalek",
@@ -4314,7 +4314,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.5",
  "windows-sys 0.61.2",
