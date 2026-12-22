@@ -17,8 +17,7 @@ pub struct QueueRunnerStats {
     jobset_count: usize,
     step_count: i64,
     runnable_count: i64,
-    /// Keyed by queue name, then by system.
-    queue_stats: HashMap<String, HashMap<crate::state::System, BuildQueueStats>>,
+    queue_stats: HashMap<crate::state::System, BuildQueueStats>,
 
     queue_checks_started: u64,
     queue_build_loads: u64,
@@ -71,16 +70,15 @@ impl QueueRunnerStats {
     pub async fn new(state: Arc<crate::state::State>) -> Self {
         let build_count = state.builds.len();
         let jobset_count = state.jobsets.len();
-        let queue_stats = state
-            .queues
-            .get_stats_per_queue()
-            .await
-            .into_iter()
-            .map(|(name, stats)| {
-                let stats = stats.into_iter().map(|(s, v)| (s, v.into())).collect();
-                (name, stats)
-            })
-            .collect();
+        let queue_stats = {
+            state
+                .queues
+                .get_stats_per_queue()
+                .await
+                .into_iter()
+                .map(|(system, stats)| (system, stats.into()))
+                .collect()
+        };
 
         state.metrics.refresh_dynamic_metrics(&state).await;
 

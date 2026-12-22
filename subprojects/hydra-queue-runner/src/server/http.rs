@@ -286,20 +286,14 @@ mod handler {
                 .clone_inner()
                 .await
                 .into_iter()
-                .map(|(name, queues)| {
-                    let queues = queues
-                        .into_iter()
-                        .map(|(s, q)| {
-                            (
-                                s,
-                                q.clone_inner()
-                                    .into_iter()
-                                    .filter_map(|v| v.upgrade().map(Into::into))
-                                    .collect(),
-                            )
-                        })
-                        .collect();
-                    (name, queues)
+                .map(|(s, q)| {
+                    (
+                        s,
+                        q.clone_inner()
+                            .into_iter()
+                            .filter_map(|v| v.upgrade().map(Into::into))
+                            .collect(),
+                    )
                 })
                 .collect();
             construct_json_ok_response(&io::QueueResponse::new(queues))

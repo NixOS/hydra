@@ -256,48 +256,6 @@ struct AppConfig {
     #[serde(default = "default_presence_cache_ttl_in_s")]
     presence_cache_ttl_in_s: u64,
 
-    #[serde(default)]
-    extra_queues: Vec<ExtraQueue>,
-}
-
-/// A separate queue for the steps of some jobsets, e.g. untrusted PR builds.
-/// Every step in it also requires `features`, so only builders supporting
-/// them get it. A step that another jobset also needs stays in the main queue.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExtraQueue {
-    pub name: String,
-    /// `project:jobset` names.
-    pub jobsets: Vec<String>,
-    pub features: Vec<String>,
-}
-
-impl ExtraQueue {
-    /// Whether `step` has at least one jobset and all of them belong to this queue.
-    #[must_use]
-    pub fn owns(&self, step: &crate::state::Step) -> bool {
-        step.all_jobsets_in(&self.jobsets)
-    }
-
-    /// The extra queue owning `step`, `None` for the main queue.
-    #[must_use]
-    pub fn for_step<'a>(queues: &'a [Self], step: &crate::state::Step) -> Option<&'a Self> {
-        queues.iter().find(|q| q.owns(step))
-    }
-
-    fn validate(queues: &[Self]) -> Result<(), ConfigError> {
-        for (i, q) in queues.iter().enumerate() {
-            if q.name == crate::state::MAIN_QUEUE {
-                return Err(ConfigError::InvalidOption(
-                    "extraQueues: `main` is the default queue's name",
-                ));
-            }
-            if queues[..i].iter().any(|o| o.name == q.name) {
-                return Err(ConfigError::InvalidOption("extraQueues: duplicate name"));
-            }
-        }
-        Ok(())
-    }
 }
 
 /// Prepared configuration of the application
@@ -336,7 +294,6 @@ pub struct PreparedApp {
     pub forced_substituters: Vec<String>,
     pub overflow_store: Option<OverflowStore>,
     pub presence_cache_ttl: std::time::Duration,
-    extra_queues: Arc<[ExtraQueue]>,
 }
 
 impl TryFrom<AppConfig> for PreparedApp {
@@ -370,8 +327,6 @@ impl TryFrom<AppConfig> for PreparedApp {
         if let Some(overflow) = &val.overflow_store {
             overflow.validate()?;
         }
-
-        ExtraQueue::validate(&val.extra_queues)?;
 
         let token_list = server_utils::load_token_list(val.token_paths.as_deref())?;
 
@@ -432,7 +387,6 @@ impl TryFrom<AppConfig> for PreparedApp {
             forced_substituters: val.forced_substituters,
             overflow_store: val.overflow_store,
             presence_cache_ttl: std::time::Duration::from_secs(val.presence_cache_ttl_in_s),
-            extra_queues: val.extra_queues.into(),
         })
     }
 }
@@ -655,11 +609,6 @@ impl App {
     }
 
     #[must_use]
-    pub fn get_extra_queues(&self) -> Arc<[ExtraQueue]> {
-        self.inner.load().extra_queues.clone()
-    }
-
-    #[must_use]
     pub fn get_forced_substituters(&self) -> Vec<String> {
         let inner = self.inner.load();
         inner.forced_substituters.clone()
@@ -729,24 +678,6 @@ mod tests {
         assert!(on.upload_local_outputs);
         let off: super::AppConfig = toml::from_str("uploadLocalOutputs = false").unwrap();
         assert!(!off.upload_local_outputs);
-    }
-
-    #[test]
-    fn extra_queues_parse_and_reject_main() {
-        let cfg: super::AppConfig = toml::from_str(
-            r#"
-            [[extraQueues]]
-            name = "ofborg"
-            jobsets = ["ofborg:nixpkgs"]
-            features = ["ofborg"]
-            "#,
-        )
-        .unwrap();
-        assert!(super::ExtraQueue::validate(&cfg.extra_queues).is_ok());
-
-        let mut main = cfg.extra_queues[0].clone();
-        main.name = "main".into();
-        assert!(super::ExtraQueue::validate(&[main]).is_err());
     }
 
     #[test]

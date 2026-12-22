@@ -338,42 +338,42 @@ impl PromMetrics {
                 "hydraqueuerunner_machine_type_runnable",
                 "Number of runnable build steps per machine type",
             ),
-            &["queue_name", "machine_type"],
+            &["machine_type"],
         )?;
         let running_per_machine_type = prometheus::IntGaugeVec::new(
             prometheus::Opts::new(
                 "hydraqueuerunner_machine_type_running",
                 "Number of running build steps per machine type",
             ),
-            &["queue_name", "machine_type"],
+            &["machine_type"],
         )?;
         let waiting_per_machine_type = prometheus::IntGaugeVec::new(
             prometheus::Opts::new(
                 "hydraqueuerunner_machine_type_waiting",
                 "Number of waiting build steps per machine type",
             ),
-            &["queue_name", "machine_type"],
+            &["machine_type"],
         )?;
         let disabled_per_machine_type = prometheus::IntGaugeVec::new(
             prometheus::Opts::new(
                 "hydraqueuerunner_machine_type_disabled",
                 "Number of disabled build steps per machine type",
             ),
-            &["queue_name", "machine_type"],
+            &["machine_type"],
         )?;
         let avg_runnable_time_per_machine_type = prometheus::IntGaugeVec::new(
             prometheus::Opts::new(
                 "hydraqueuerunner_machine_type_avg_runnable_time",
                 "Average runnable time for build steps per machine type",
             ),
-            &["queue_name", "machine_type"],
+            &["machine_type"],
         )?;
         let wait_time_per_machine_type = prometheus::IntGaugeVec::new(
             prometheus::Opts::new(
                 "hydraqueuerunner_machine_type_wait_time",
                 "Wait time for build steps per machine type",
             ),
-            &["queue_name", "machine_type"],
+            &["machine_type"],
         )?;
         let finished_per_machine_type = prometheus::IntCounterVec::new(
             prometheus::Opts::new(
@@ -1052,24 +1052,36 @@ impl PromMetrics {
         self.avg_runnable_time_per_machine_type.reset();
         self.wait_time_per_machine_type.reset();
         self.unfinished_per_machine_type.reset();
-        for (name, queues) in state.queues.get_stats_per_queue().await {
-            for (t, s) in queues {
-                let labels = [name.as_str(), t.as_str()];
-                for (gauge, value) in [
-                    (&self.runnable_per_machine_type, s.total_runnable),
-                    (&self.running_per_machine_type, s.active_runnable),
-                    (&self.waiting_per_machine_type, s.nr_runnable_waiting),
-                    (&self.disabled_per_machine_type, s.nr_runnable_disabled),
-                    (
-                        &self.avg_runnable_time_per_machine_type,
-                        s.avg_runnable_time,
-                    ),
-                    (&self.wait_time_per_machine_type, s.wait_time),
-                ] {
-                    if let Ok(v) = i64::try_from(value) {
-                        gauge.with_label_values(&labels).set(v);
-                    }
-                }
+        for (t, s) in state.queues.get_stats_per_queue().await {
+            if let Ok(v) = i64::try_from(s.total_runnable) {
+                self.runnable_per_machine_type
+                    .with_label_values(std::slice::from_ref(&t))
+                    .set(v);
+            }
+            if let Ok(v) = i64::try_from(s.active_runnable) {
+                self.running_per_machine_type
+                    .with_label_values(&[&t])
+                    .set(v);
+            }
+            if let Ok(v) = i64::try_from(s.nr_runnable_waiting) {
+                self.waiting_per_machine_type
+                    .with_label_values(&[&t])
+                    .set(v);
+            }
+            if let Ok(v) = i64::try_from(s.nr_runnable_disabled) {
+                self.disabled_per_machine_type
+                    .with_label_values(&[&t])
+                    .set(v);
+            }
+            if let Ok(v) = i64::try_from(s.avg_runnable_time) {
+                self.avg_runnable_time_per_machine_type
+                    .with_label_values(&[&t])
+                    .set(v);
+            }
+            if let Ok(v) = i64::try_from(s.wait_time) {
+                self.wait_time_per_machine_type
+                    .with_label_values(&[&t])
+                    .set(v);
             }
         }
 

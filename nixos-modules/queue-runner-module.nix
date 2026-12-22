@@ -254,33 +254,6 @@ in
               type = lib.types.ints.unsigned;
               default = 60 * 24 * 60 * 60;
             };
-            extraQueues = lib.mkOption {
-              description = ''
-                Separate queues for the steps of some jobsets, e.g. untrusted PR builds. Every step in
-                such a queue also requires the queue's `features`, so only builders supporting them get it.
-                Declare them as mandatory features on the dedicated builders to keep main queue steps off
-                those builders. A step that another jobset also needs stays in the main queue.
-              '';
-              type = lib.types.listOf (
-                lib.types.submodule {
-                  options = {
-                    name = lib.mkOption {
-                      description = "Queue name, used in stats and metrics. `main` is reserved.";
-                      type = lib.types.singleLineStr;
-                    };
-                    jobsets = lib.mkOption {
-                      description = "Jobsets whose steps go to this queue, written `project:jobset`.";
-                      type = lib.types.listOf lib.types.singleLineStr;
-                    };
-                    features = lib.mkOption {
-                      description = "Features every step in this queue also requires.";
-                      type = lib.types.listOf lib.types.singleLineStr;
-                    };
-                  };
-                }
-              );
-              default = [ ];
-            };
           };
         };
         default = { };

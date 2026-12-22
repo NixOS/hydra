@@ -120,7 +120,7 @@ pub use machine::{
     CapacityLimit, LimitReading, Machine, Message as MachineMessage, Pressure,
     Stats as MachineStats,
 };
-pub use queue::{BuildQueueStats, MAIN_QUEUE, Queues};
+pub use queue::{BuildQueueStats, Queues};
 pub use step::{Step, Steps};
 pub use step_info::StepInfo;
 
@@ -1810,8 +1810,7 @@ impl State {
         new_runnable.extend(self.steps.clone_runnable_throttled(300));
 
         let now = jiff::Timestamp::now();
-        let extra_queues = self.config.get_extra_queues();
-        let mut new_queues = HashMap::<(&str, System), Vec<StepInfo>>::with_capacity(10);
+        let mut new_queues = HashMap::<System, Vec<StepInfo>>::with_capacity(10);
         for r in new_runnable {
             let Some(system) = r.get_system() else {
                 continue;
@@ -1825,18 +1824,15 @@ impl State {
             }
             let step_info = StepInfo::new(r.clone());
 
-            let queue = crate::config::ExtraQueue::for_step(&extra_queues, &r)
-                .map_or(MAIN_QUEUE, |q| &q.name);
             new_queues
-                .entry((queue, system))
+                .entry(system)
                 .or_insert_with(|| Vec::with_capacity(100))
                 .push(step_info);
         }
 
-        for ((queue, system), jobs) in new_queues {
+        for (system, jobs) in new_queues {
             self.queues
                 .insert_new_jobs(
-                    queue,
                     system,
                     jobs,
                     &now,
@@ -1845,18 +1841,9 @@ impl State {
                 )
                 .await;
         }
-        self.queues
-            .rehome(&extra_queues, self.config.get_step_sort_fn())
-            .await;
         self.queues.remove_all_weak_pointer().await;
 
         let free_fn = self.config.get_machine_free_fn();
-        // A builder with one of these as a mandatory feature only serves the
-        // extra queues requiring it.
-        let reserved: Vec<String> = extra_queues
-            .iter()
-            .flat_map(|q| q.features.iter().cloned())
-            .collect();
         let nr_steps_waiting_all_queues = self
             .queues
             .process(
@@ -1866,11 +1853,7 @@ impl State {
                         Box::pin(state.clone().realise_drv_on_valid_machine(constraint)).await
                     }
                 },
-                |system: &str, features: &[String]| {
-                    self.machines
-                        .has_capacity_for_queue(system, features, &reserved, free_fn)
-                },
-                &extra_queues,
+                |system: &str| self.machines.has_capacity_for_system(system, free_fn),
                 &self.metrics,
             )
             .await;
@@ -2846,10 +2829,6 @@ impl State {
                 .as_ref()
                 .map(|(step, relation)| (step, relation.clone())),
         );
-        // Add the jobset before the step can become runnable, so the step
-        // lands in the right queue. `propagate_priorities` later adds it to
-        // the deps of existing steps too.
-        step.add_jobset(build.jobset.clone());
         if !is_new {
             return self.recheck_existing_step(step, &drv_path, &ctx).await;
         }
@@ -3425,7 +3404,7 @@ impl State {
             .get_overflow_store()
             .map(|o| o.jobsets)
             .unwrap_or_default();
-        step.all_jobsets_in(&jobsets)
+        !jobsets.is_empty() && step.wants_overflow(&jobsets)
     }
 
     /// All of `missing`'s paths if the overflow store has every one of them,
