@@ -116,7 +116,7 @@ pub async fn serve(
         .build_v1()?;
     let (_health_reporter, health) = tonic_health::server::health_reporter();
 
-    let router = server
+    let grpc_router = server
         .layer(
             ServiceBuilder::new()
                 .layer(
@@ -132,12 +132,12 @@ pub async fn serve(
 
     match listener {
         Listener::Tcp(l) => {
-            router
+            grpc_router
                 .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(l))
                 .await?;
         }
         Listener::Unix(l) => {
-            router
+            grpc_router
                 .serve_with_incoming(tokio_stream::wrappers::UnixListenerStream::new(l))
                 .await?;
         }

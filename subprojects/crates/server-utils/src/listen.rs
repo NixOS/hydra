@@ -39,7 +39,7 @@ impl BindSocket {
         Ok(match self {
             Self::Tcp(addr) => Listener::Tcp(TcpListener::bind(addr).await?),
             Self::Unix(path) => {
-                let _ = std::fs::remove_file(path);
+                let _ = fs_err::remove_file(path);
                 Listener::Unix(UnixListener::bind(path)?)
             }
             Self::ListenFd => inherited.take(name, fallback)?,
