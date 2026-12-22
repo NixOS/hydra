@@ -64,7 +64,8 @@ in
             tokenPaths = lib.mkOption {
               description = ''
                 Files holding the bearer tokens the gRPC API accepts. `null`
-                disables the token check.
+                disables the token check, which is only allowed together with
+                `mtls`.
               '';
               type = lib.types.nullOr (lib.types.listOf lib.types.path);
               default = null;
@@ -89,6 +90,10 @@ in
           gRPC listener for `adhoc.v1.AdhocService`. External evaluators such
           as ofborg use it to queue builds and poll their status. `null`
           disables it.
+
+          Clients can upload content-addressed paths and queue builds of any
+          derivation. Serve untrusted evaluators from a separate Hydra
+          instance, with its own store, binary cache and builders.
         '';
         default = null;
         type = lib.types.nullOr (
@@ -128,6 +133,13 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = cfg.grpc != null -> (cfg.settings.tokenPaths != null || cfg.mtls != null);
+        message = "services.hydra-ad-hoc-dev.grpc needs settings.tokenPaths or mtls.";
+      }
+    ];
+
     systemd.services.hydra-ad-hoc-dev = {
       # Hydra names every program it runs by its own variable, never by
       # `PATH`; see the `hydra-programs` crate.

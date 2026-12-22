@@ -25,6 +25,9 @@ pub enum ProtocolError {
         expected: u64,
         actual: u64,
     },
+
+    #[error("{path} is not content-addressed, so its origin cannot be verified")]
+    NotContentAddressed { path: harmonia_store_path::StorePath },
 }
 
 /// Errors during store path import/export over gRPC.

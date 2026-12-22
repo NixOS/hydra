@@ -2,6 +2,17 @@
 
 use crate::{Error, ProtocolError};
 
+/// Whether the sender of an import may put arbitrary paths into the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trust {
+    /// Hydra's own builders and queue runner. Their outputs are unsigned, so
+    /// signatures are not checked.
+    Trusted,
+    /// External clients. Only content-addressed paths are accepted, and the
+    /// daemon verifies them.
+    Untrusted,
+}
+
 /// Import store paths from a gRPC `stream AddToStoreRequest`.
 ///
 /// The first message must be an [`AddToStoreHeader`] containing all
@@ -13,6 +24,7 @@ use crate::{Error, ProtocolError};
 pub async fn import(
     client: &mut daemon_client_utils::DaemonConn,
     mut stream: tonic::Streaming<hydra_proto::AddToStoreRequest>,
+    trust: Trust,
 ) -> Result<Vec<harmonia_store_path::StorePath>, Error> {
     use futures::StreamExt as _;
     use harmonia_protocol::types::DaemonStore;
@@ -41,6 +53,15 @@ pub async fn import(
             Ok(harmonia_store_path_info::ValidPathInfo { path, info })
         })
         .collect::<Result<_, Error>>()?;
+
+    if trust == Trust::Untrusted
+        && let Some(pi) = path_infos.iter().find(|pi| pi.info.ca.is_none())
+    {
+        return Err(ProtocolError::NotContentAddressed {
+            path: pi.path.clone(),
+        }
+        .into());
+    }
 
     let paths: Vec<_> = path_infos.iter().map(|pi| pi.path.clone()).collect();
 
@@ -97,7 +118,12 @@ pub async fn import(
             Ok::<(), Error>(())
         };
 
-        let store_fut = client.add_to_store_nar(vpi, &mut nar_buf_reader, false, true);
+        let store_fut = client.add_to_store_nar(
+            vpi,
+            &mut nar_buf_reader,
+            false,
+            trust == Trust::Trusted,
+        );
 
         let (copy_result, store_result) = futures::future::join(copy_fut, store_fut).await;
         copy_result?;

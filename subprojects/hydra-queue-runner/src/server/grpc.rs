@@ -394,7 +394,11 @@ impl RunnerService for Server {
             .connect()
             .await
             .map_err(|e| tonic::Status::internal(format!("daemon connection failed: {e}")))?;
-        store_transfer::import::import(&mut conn, req.into_inner())
+        store_transfer::import::import(
+            &mut conn,
+            req.into_inner(),
+            store_transfer::import::Trust::Trusted,
+        )
             .await
             .map_err(|e| tonic::Status::internal(format!("import error: {e}")))?;
         Ok(tonic::Response::new(hydra_proto::Empty {}))

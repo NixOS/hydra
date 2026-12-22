@@ -28,6 +28,8 @@ use crate::submit::ensure_jobset;
 
 /// Maximum number of build ids per `GetBuildStatuses` call.
 const MAX_STATUS_IDS: usize = 10_000;
+/// Maximum number of derivations per `CreateBuilds` call.
+const MAX_CREATE_DRVS: usize = 10_000;
 /// How many `.drv` files `CreateBuilds` reads concurrently.
 const DRV_READ_CONCURRENCY: usize = 32;
 /// How many missing derivations a `CreateBuilds` error lists.
@@ -176,9 +178,16 @@ impl AdhocService for AdhocGrpc {
             .connect()
             .await
             .map_err(|e| Status::unavailable(format!("upstream daemon: {e}")))?;
-        store_transfer::import::import(&mut conn, req.into_inner())
-            .await
-            .map_err(|e| Status::internal(format!("import error: {e}")))?;
+        store_transfer::import::import(
+            &mut conn,
+            req.into_inner(),
+            store_transfer::import::Trust::Untrusted,
+        )
+        .await
+        .map_err(|e| match e {
+            store_transfer::Error::Protocol(e) => Status::invalid_argument(e.to_string()),
+            e => Status::internal(format!("import error: {e}")),
+        })?;
         Ok(Response::new(hydra_proto::Empty {}))
     }
 
@@ -201,6 +210,11 @@ impl AdhocService for AdhocGrpc {
                 "jobset {name} does not accept ad-hoc builds"
             )));
         };
+        if req.drv_paths.len() > MAX_CREATE_DRVS {
+            return Err(Status::invalid_argument(format!(
+                "at most {MAX_CREATE_DRVS} derivations per request"
+            )));
+        }
         let drv_paths = req.drv_paths.into_iter().map(|p| p.0).collect();
         let builds = self.read_drvs(&drv_paths).await?;
         let build_ids = self
@@ -248,15 +262,18 @@ impl AdhocService for AdhocGrpc {
     }
 }
 
-/// Serves the API on `listener` until it fails. Without a token list,
-/// every client the transport accepts may call it. With one, a client must
-/// also send a listed token.
+/// Serves the API on `listener` until it fails. Clients must present a
+/// listed token, a client certificate, or both. Refuses to serve without
+/// either, since `UploadDrvs` writes to Hydra's store.
 pub(crate) async fn serve(
     listener: Listener,
     service: AdhocGrpc,
     tokens: Option<Vec<TokenEntry>>,
     mtls: &MtlsConfig,
 ) -> color_eyre::eyre::Result<()> {
+    if tokens.is_none() && mtls.server_cert_path.is_none() {
+        color_eyre::eyre::bail!("the gRPC API needs tokenPaths or mTLS");
+    }
     let service = AdhocServiceServer::new(service)
         .max_decoding_message_size(hydra_proto::MAX_MESSAGE_SIZE)
         .max_encoding_message_size(hydra_proto::MAX_MESSAGE_SIZE);

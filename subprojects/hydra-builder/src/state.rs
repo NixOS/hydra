@@ -943,7 +943,7 @@ async fn import_paths(
         .into_inner();
 
     let mut conn = connector.connect().await?;
-    let imported = store_transfer::import::import(&mut conn, stream).await?;
+    let imported = store_transfer::import::import(&mut conn, stream, store_transfer::import::Trust::Trusted).await?;
 
     // Pin the freshly imported paths race-free.
     for p in &imported {
