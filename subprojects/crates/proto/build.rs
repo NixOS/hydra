@@ -14,15 +14,15 @@ fn main() -> Result<(), BuildError> {
 
     let workspace_version = env::var("CARGO_PKG_VERSION")?;
 
-    println!("cargo:rerun-if-changed=../../proto/v1/streaming.proto");
-    println!("cargo:rerun-if-changed=../../proto/v1/store.proto");
-    println!("cargo:rerun-if-changed=../../proto/v1/store/derivation.proto");
-    println!("cargo:rerun-if-changed=../../proto/v1/nix-support.proto");
-    println!("cargo:rerun-if-changed=../../proto/v1/adhoc.proto");
+    println!("cargo:rerun-if-changed=proto/v1/streaming.proto");
+    println!("cargo:rerun-if-changed=proto/v1/store.proto");
+    println!("cargo:rerun-if-changed=proto/v1/store/derivation.proto");
+    println!("cargo:rerun-if-changed=proto/v1/nix-support.proto");
+    println!("cargo:rerun-if-changed=proto/v1/adhoc.proto");
 
     let mut hasher = sha2::Sha256::new();
-    hasher.update(fs_err::read_to_string("../../proto/v1/streaming.proto")?.as_bytes());
-    hasher.update(fs_err::read_to_string("../../proto/v1/nix-support.proto")?.as_bytes());
+    hasher.update(fs_err::read_to_string("proto/v1/streaming.proto")?.as_bytes());
+    hasher.update(fs_err::read_to_string("proto/v1/nix-support.proto")?.as_bytes());
     let proto_hash = hex::encode(hasher.finalize());
     let version = format!("{}-{}", workspace_version, &proto_hash[..8]);
 
@@ -45,10 +45,10 @@ pub const PROTO_API_VERSION: &str = "{version}";
         .build_server(false)
         .compile_protos(
             &[
-                "../../proto/v1/store.proto",
-                "../../proto/v1/store/derivation.proto",
+                "proto/v1/store.proto",
+                "proto/v1/store/derivation.proto",
             ],
-            &["../../proto"],
+            &["proto"],
         )?;
 
     // Second pass: generate runner.v1 (references nix.store.v1 via extern_path)
@@ -67,10 +67,10 @@ pub const PROTO_API_VERSION: &str = "{version}";
         .file_descriptor_set_path(out_dir.join("streaming_descriptor.bin"))
         .compile_protos(
             &[
-                "../../proto/v1/nix-support.proto",
-                "../../proto/v1/streaming.proto",
+                "proto/v1/nix-support.proto",
+                "proto/v1/streaming.proto",
             ],
-            &["../../proto"],
+            &["proto"],
         )?;
 
     // Third pass: adhoc.v1, a separate service that uses runner.v1 types.
@@ -89,6 +89,6 @@ pub const PROTO_API_VERSION: &str = "{version}";
         .build_client(cfg!(feature = "client"))
         .build_server(cfg!(feature = "server"))
         .file_descriptor_set_path(out_dir.join("adhoc_descriptor.bin"))
-        .compile_protos(&["../../proto/v1/adhoc.proto"], &["../../proto"])?;
+        .compile_protos(&["proto/v1/adhoc.proto"], &["proto"])?;
     Ok(())
 }
