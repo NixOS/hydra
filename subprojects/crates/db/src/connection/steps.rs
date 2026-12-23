@@ -172,11 +172,21 @@ impl<C: std::ops::DerefMut<Target = sqlx::PgConnection>> Handle<C> {
         let drv_path = store_dir.display(drv_path).to_string();
         let items = sqlx::query!(
             r#"SELECT DISTINCT ON (o.name) o.name, o.path AS "path!"
-              FROM buildstepoutputs o
-              JOIN buildsteps s ON s.build = o.build AND s.stepnr = o.stepnr
+              FROM buildsteps s
+              -- A resolved step records no outputs of its own; they are
+              -- those of the resolved drv's successful step. As in
+              -- resolve_drv_output_chains, resolvedDrvPath is a bare
+              -- basename.
+              LEFT JOIN buildsteps sr
+                  ON sr.drvPath = $2 || '/' || s.resolvedDrvPath
+                  AND sr.status = 0
+              JOIN buildstepoutputs o
+                  ON o.build = COALESCE(sr.build, s.build)
+                  AND o.stepnr = COALESCE(sr.stepnr, s.stepnr)
               WHERE s.drvpath = $1 AND o.path IS NOT NULL
               ORDER BY o.name, s.build DESC, s.stepnr DESC"#,
             drv_path,
+            store_dir.to_str(),
         )
         .fetch_all(&mut *self.conn)
         .await?;
@@ -489,7 +499,11 @@ impl Transaction<'_> {
 mod tests {
     use super::*;
     use crate::Connection;
-    use crate::connection::test_helpers::{replica_conn, setup, sp, test_store_dir};
+    use crate::connection::test_helpers::{
+        insert_output, insert_step, insert_step_with_status, on, replica_conn, setup, sp,
+        test_store_dir,
+    };
+    use crate::models::BuildStatus;
 
     #[tokio::test]
     async fn clear_busy_step_finalizes_only_the_named_step() {
@@ -610,5 +624,29 @@ mod tests {
             .unwrap();
         tx_c.commit().await.unwrap();
         assert_eq!(step_c, Some(2));
+    }
+
+    /// A resolved step records no outputs itself; they are found through
+    /// `resolvedDrvPath`, as in `resolve_depth_1_via_resolved_step`.
+    #[tokio::test]
+    async fn find_build_step_outputs_via_resolved_step() {
+        let (_pg, mut conn) = setup().await;
+        insert_step_with_status(
+            &mut conn,
+            1,
+            1,
+            &sp("unresolved-ca.drv"),
+            BuildStatus::Resolved,
+            Some(&sp("resolved-ca.drv")),
+        )
+        .await;
+        insert_step(&mut conn, 2, 1, &sp("resolved-ca.drv")).await;
+        insert_output(&mut conn, 2, 1, "out", &sp("ca-output")).await;
+
+        let outputs = conn
+            .find_build_step_outputs(&test_store_dir(), &sp("unresolved-ca.drv"))
+            .await
+            .unwrap();
+        assert_eq!(outputs, BTreeMap::from([(on("out"), sp("ca-output"))]));
     }
 }
