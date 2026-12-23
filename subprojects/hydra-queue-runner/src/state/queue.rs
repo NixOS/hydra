@@ -2,7 +2,7 @@ use harmonia_store_path::StorePath;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
-use hashbrown::{HashMap, HashSet};
+use hashbrown::HashMap;
 use smallvec::SmallVec;
 
 use super::{StepInfo, System};
@@ -272,53 +272,6 @@ impl InnerQueues {
         stepinfo.step.clear_queued();
         // The queue's Weak entry dies with the stepinfo. The next
         // remove_all_weak_pointer or sort_jobs drops it.
-    }
-
-    #[tracing::instrument(skip(self))]
-    async fn kill_active_steps(&self) -> Vec<(StorePath, uuid::Uuid)> {
-        tracing::info!("Kill all active steps");
-        let active = {
-            let scheduled = self.scheduled.read();
-            scheduled.clone()
-        };
-
-        let mut cancelled_steps = vec![];
-        for (drv_path, item) in &active {
-            if item.step_info.get_cancelled() {
-                continue;
-            }
-
-            let mut dependents = HashSet::new();
-            let mut steps = HashSet::new();
-            item.step_info
-                .step
-                .get_dependents(&mut dependents, &mut steps);
-            if !dependents.is_empty() {
-                continue;
-            }
-
-            {
-                tracing::info!("Cancelling step drv={drv_path}");
-                item.step_info.set_cancelled(true);
-
-                if let Some(internal_build_id) =
-                    item.machine.get_internal_build_id_for_drv(drv_path)
-                {
-                    if let Err(e) = item.machine.abort_build(internal_build_id).await {
-                        tracing::error!(
-                            "Failed to abort build drv_path={drv_path} build_id={internal_build_id} e={e}",
-                        );
-                        continue;
-                    }
-                } else {
-                    tracing::warn!("No active build_id found for drv_path={drv_path}",);
-                    continue;
-                }
-
-                cancelled_steps.push((drv_path.to_owned(), item.machine.id));
-            }
-        }
-        cancelled_steps
     }
 
     #[tracing::instrument(skip(self))]
@@ -595,8 +548,35 @@ impl Queues {
 
     #[tracing::instrument(skip(self))]
     pub async fn kill_active_steps(&self) -> Vec<(StorePath, uuid::Uuid)> {
-        let rq = self.inner.read().await;
-        rq.kill_active_steps().await
+        tracing::info!("Kill all active steps");
+        // Don't hold the queues lock across the awaits below. A waiting
+        // writer would block every new reader.
+        let active = self.inner.read().await.scheduled.read().clone();
+
+        let mut cancelled_steps = vec![];
+        for (drv_path, item) in &active {
+            if item.step_info.get_cancelled() || item.step_info.step.has_unfinished_dependent() {
+                continue;
+            }
+
+            tracing::info!("Cancelling step drv={drv_path}");
+            item.step_info.set_cancelled(true);
+
+            if let Some(internal_build_id) = item.machine.get_internal_build_id_for_drv(drv_path) {
+                if let Err(e) = item.machine.abort_build(internal_build_id).await {
+                    tracing::error!(
+                        "Failed to abort build drv_path={drv_path} build_id={internal_build_id} e={e}",
+                    );
+                    continue;
+                }
+            } else {
+                tracing::warn!("No active build_id found for drv_path={drv_path}",);
+                continue;
+            }
+
+            cancelled_steps.push((drv_path.to_owned(), item.machine.id));
+        }
+        cancelled_steps
     }
 
     #[tracing::instrument(skip(self))]
