@@ -138,6 +138,7 @@ hydra-programs      = { path = "subprojects/crates/programs" }
 hydra-proto         = { path = "subprojects/crates/proto" }
 hydra-tracing       = { path = "subprojects/crates/tracing" }
 nix-support         = { path = "subprojects/crates/nix-support" }
+server-utils        = { path = "subprojects/crates/server-utils" }
 store-path-utils    = { path = "subprojects/crates/store-path-utils" }
 store-transfer      = { path = "subprojects/crates/store-transfer" }
 test-utils          = { path = "subprojects/crates/test-utils" }

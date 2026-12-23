@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO Projects (name, displayName, description, owner, enabled, hidden)\n         VALUES ($1, $1, 'Ad-hoc builds via hydra-ad-hoc', 'adhoc', 1, 1)\n         ON CONFLICT (name) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5e405a7b97e79e68ba9f2e0ff1db2341649a50f7e51af8638eebc984e07ab028"
+}

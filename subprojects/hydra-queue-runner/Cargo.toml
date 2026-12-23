@@ -36,14 +36,11 @@ tokio                  = { workspace = true, features = [ "full" ] }
 tokio-stream.workspace = true
 tokio-util             = { workspace = true, features = [ "io", "io-util", "rt" ] }
 
-async-compression          = { workspace = true, features = [ "tokio", "zstd" ] }
-h2.workspace               = true
-listenfd.workspace         = true
-prost.workspace            = true
-tonic                      = { workspace = true, features = [ "tls-webpki-roots" ] }
-tonic-health.workspace     = true
-tonic-prost.workspace      = true
-tonic-reflection.workspace = true
+async-compression     = { workspace = true, features = [ "tokio", "zstd" ] }
+h2.workspace          = true
+prost.workspace       = true
+tonic                 = { workspace = true, features = [ "tls-webpki-roots" ] }
+tonic-prost.workspace = true
 
 bytes.workspace          = true
 http-body-util.workspace = true
@@ -51,8 +48,6 @@ hyper                    = { workspace = true, features = [ "full" ] }
 hyper-util.workspace     = true
 jiff.workspace           = true
 prometheus               = { workspace = true, features = [ "process" ] }
-tower                    = { workspace = true, features = [ "util" ] }
-tower-http               = { workspace = true, features = [ "trace" ] }
 
 binary-cache.workspace                   = true
 daemon-client-utils.workspace            = true
@@ -73,6 +68,7 @@ hydra-programs.workspace                 = true
 hydra-proto                              = { workspace = true, features = [ "db", "server" ] }
 hydra-tracing                            = { workspace = true, features = [ "tonic" ] }
 nix-support.workspace                    = true
+server-utils                             = { workspace = true, features = [ "grpc" ] }
 sha2.workspace                           = true
 store-path-utils.workspace               = true
 store-transfer.workspace                 = true

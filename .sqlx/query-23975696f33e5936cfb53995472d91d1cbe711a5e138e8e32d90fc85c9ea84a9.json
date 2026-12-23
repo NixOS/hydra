@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO Jobsets\n            (name, project, description, nixExprInput, nixExprPath, emailOverride, type, hidden)\n         VALUES ($2, $1, 'Ad-hoc builds via hydra-ad-hoc', '', '', '', 0, 1)\n         ON CONFLICT (project, name) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "23975696f33e5936cfb53995472d91d1cbe711a5e138e8e32d90fc85c9ea84a9"
+}

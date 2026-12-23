@@ -1,4 +1,4 @@
-//! The daemon's own reads of Hydra's `Builds` table.
+//! The daemon's own reads of Hydra's `Builds` and `BuildSteps` tables.
 //!
 //! These queries are compile-time checked against the shared schema
 //! but belong to this daemon alone, so they live here, on the raw
@@ -84,4 +84,48 @@ pub(crate) async fn finished_build_ids(
     )
     .fetch_all(conn)
     .await?)
+}
+
+/// A build as `GetBuildStatuses` reports it.
+#[derive(Debug)]
+pub(crate) struct BuildState {
+    pub(crate) id: BuildID,
+    pub(crate) finished: bool,
+    pub(crate) status: Option<BuildStatus>,
+    /// One of its steps is busy.
+    pub(crate) running: bool,
+    /// Machine of its most recent step, empty if none.
+    pub(crate) machine: String,
+}
+
+/// The builds among `ids` that belong to one of `jobsets`.
+pub(crate) async fn build_states(
+    conn: &mut sqlx::PgConnection,
+    ids: &[BuildID],
+    jobsets: &[i32],
+) -> Result<Vec<BuildState>, db::Error> {
+    Ok(sqlx::query!(
+        r#"SELECT b.id, b.finished, b.buildStatus AS "buildstatus: BuildStatus",
+           EXISTS (SELECT 1 FROM buildsteps s WHERE s.build = b.id AND s.busy != 0)
+             AS "running!",
+           COALESCE(
+             (SELECT s.machine FROM buildsteps s WHERE s.build = b.id
+              ORDER BY s.stepnr DESC LIMIT 1),
+             '') AS "machine!"
+         FROM builds b
+         WHERE b.id = ANY($1) AND b.jobset_id = ANY($2)"#,
+        ids,
+        jobsets,
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(|r| BuildState {
+        id: r.id,
+        finished: r.finished == 1,
+        status: r.buildstatus,
+        running: r.running,
+        machine: r.machine,
+    })
+    .collect())
 }

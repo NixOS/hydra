@@ -56,6 +56,7 @@ hydra-programs.workspace           = true
 hydra-proto                        = { workspace = true, features = [ "client" ] }
 hydra-tracing                      = { workspace = true, features = [ "tonic" ] }
 nix-support.workspace              = true
+server-utils.workspace             = true
 store-path-utils.workspace         = true
 store-transfer.workspace           = true
 

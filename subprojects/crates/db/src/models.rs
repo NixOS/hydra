@@ -153,6 +153,16 @@ pub struct UpdateBuildStepInFinish<'a> {
     pub is_non_deterministic: Option<bool>,
 }
 
+/// A build without an evaluation, for
+/// [`Handle::insert_unevaluated_builds`](crate::Handle::insert_unevaluated_builds).
+/// `job` is also used as its `nixname`.
+#[derive(Debug, Clone)]
+pub struct UnevaluatedBuild {
+    pub job: String,
+    pub drv_path: String,
+    pub system: String,
+}
+
 #[derive(Debug)]
 pub struct BuildOutput {
     pub id: BuildID,

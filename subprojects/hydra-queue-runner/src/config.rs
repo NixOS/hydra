@@ -1,10 +1,9 @@
 use std::sync::Arc;
 
+use server_utils::TokenEntry;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    #[error("missing option: {0}")]
-    MissingOption(&'static str),
-
     #[error("invalid option: {0}")]
     InvalidOption(&'static str),
 
@@ -20,11 +19,8 @@ pub enum ConfigError {
     #[error("reading configuration file")]
     Io(#[from] std::io::Error),
 
-    #[error("reading token file")]
-    TokenFile(#[source] std::io::Error),
-
-    #[error("token file `{0}` is empty")]
-    EmptyTokenFile(std::path::PathBuf),
+    #[error(transparent)]
+    Auth(#[from] server_utils::Error),
 
     #[error("{context}")]
     Toml {
@@ -35,59 +31,6 @@ pub enum ConfigError {
 
     #[error("preparing configuration")]
     Prepare(#[source] Box<ConfigError>),
-}
-
-/// mTLS material the gRPC server needs. The binary builds this from its
-/// CLI arguments; keeping it clap-free is what lets the library compile
-/// without depending on argument parsing.
-#[derive(Debug, Clone, Default)]
-pub struct MtlsConfig {
-    pub server_cert_path: Option<std::path::PathBuf>,
-    pub server_key_path: Option<std::path::PathBuf>,
-    pub client_ca_cert_path: Option<std::path::PathBuf>,
-}
-
-impl MtlsConfig {
-    #[must_use]
-    pub const fn enabled(&self) -> bool {
-        self.server_cert_path.is_some()
-            && self.server_key_path.is_some()
-            && self.client_ca_cert_path.is_some()
-    }
-
-    #[must_use]
-    pub const fn configured_correctly(&self) -> bool {
-        self.enabled()
-            || (self.server_cert_path.is_none()
-                && self.server_key_path.is_none()
-                && self.client_ca_cert_path.is_none())
-    }
-
-    #[tracing::instrument(skip(self), err)]
-    pub async fn get(
-        &self,
-    ) -> Result<(tonic::transport::Certificate, tonic::transport::Identity), ConfigError> {
-        let server_cert_path = self
-            .server_cert_path
-            .as_deref()
-            .ok_or(ConfigError::MissingOption("server_cert_path"))?;
-        let server_key_path = self
-            .server_key_path
-            .as_deref()
-            .ok_or(ConfigError::MissingOption("server_key_path"))?;
-
-        let client_ca_cert_path = self
-            .client_ca_cert_path
-            .as_deref()
-            .ok_or(ConfigError::MissingOption("client_ca_cert_path"))?;
-        let client_ca_cert = fs_err::tokio::read_to_string(client_ca_cert_path).await?;
-        let client_ca_cert = tonic::transport::Certificate::from_pem(client_ca_cert);
-
-        let server_cert = fs_err::tokio::read_to_string(server_cert_path).await?;
-        let server_key = fs_err::tokio::read_to_string(server_key_path).await?;
-        let server_identity = tonic::transport::Identity::from_pem(server_cert, server_key);
-        Ok((client_ca_cert, server_identity))
-    }
 }
 
 fn default_data_dir() -> std::path::PathBuf {
@@ -312,6 +255,7 @@ struct AppConfig {
     // The queue runner won't upload a path again within this window, even if the store deleted it.
     #[serde(default = "default_presence_cache_ttl_in_s")]
     presence_cache_ttl_in_s: u64,
+
 }
 
 /// Prepared configuration of the application
@@ -339,7 +283,7 @@ pub struct PreparedApp {
     stop_queue_run_after: Option<jiff::SignedDuration>,
     pub max_concurrent_downloads: u32,
     concurrent_upload_limit: usize,
-    token_list: Option<Vec<String>>,
+    token_list: Option<Vec<TokenEntry>>,
     pub enable_fod_checker: bool,
     pub use_presigned_uploads: bool,
     pub upload_local_outputs: bool,
@@ -384,7 +328,7 @@ impl TryFrom<AppConfig> for PreparedApp {
             overflow.validate()?;
         }
 
-        let token_list = load_token_list(val.token_paths.as_deref())?;
+        let token_list = server_utils::load_token_list(val.token_paths.as_deref())?;
 
         Ok(Self {
             hydra_data_dir: val.hydra_data_dir,
@@ -445,32 +389,6 @@ impl TryFrom<AppConfig> for PreparedApp {
             presence_cache_ttl: std::time::Duration::from_secs(val.presence_cache_ttl_in_s),
         })
     }
-}
-
-/// Reads the configured gRPC auth tokens.
-///
-/// Fails closed: if token paths are configured, every file must be readable
-/// and non-empty. A broken token file must never silently disable authentication.
-fn load_token_list(
-    paths: Option<&[std::path::PathBuf]>,
-) -> Result<Option<Vec<String>>, ConfigError> {
-    let Some(paths) = paths else {
-        return Ok(None);
-    };
-    paths
-        .iter()
-        .map(|p| {
-            let token = fs_err::read_to_string(p)
-                .map_err(ConfigError::TokenFile)?
-                .trim()
-                .to_owned();
-            if token.is_empty() {
-                return Err(ConfigError::EmptyTokenFile(p.clone()));
-            }
-            Ok(token)
-        })
-        .collect::<Result<_, _>>()
-        .map(Some)
 }
 
 fn error_chain(e: &dyn std::error::Error) -> String {
@@ -676,12 +594,12 @@ impl App {
     }
 
     #[must_use]
-    pub fn check_if_contains_token(&self, token: &str) -> bool {
+    pub fn find_token_entry(&self, token: &str) -> Option<TokenEntry> {
         let inner = self.inner.load();
         inner
             .token_list
             .as_ref()
-            .is_some_and(|l| l.iter().any(|t| t == token))
+            .and_then(|l| l.iter().find(|t| t.token == token).cloned())
     }
 
     #[must_use]
@@ -735,57 +653,16 @@ pub async fn reload(current_config: &App, filepath: &str, state: &Arc<crate::sta
 
 #[cfg(test)]
 mod tests {
-    use super::{ConfigError, error_chain, load_token_list};
-
-    fn write_token(dir: &tempfile::TempDir, name: &str, content: &str) -> std::path::PathBuf {
-        let path = dir.path().join(name);
-        fs_err::write(&path, content).unwrap();
-        path
-    }
-
-    #[test]
-    fn no_token_paths_disables_auth() {
-        assert!(load_token_list(None).unwrap().is_none());
-    }
-
-    #[test]
-    fn empty_token_paths_rejects_everything() {
-        assert_eq!(load_token_list(Some(&[])).unwrap(), Some(vec![]));
-    }
-
-    #[test]
-    fn reads_and_trims_all_tokens() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = [
-            write_token(&dir, "a", "token-a\n"),
-            write_token(&dir, "b", "  token-b  "),
-        ];
-        assert_eq!(
-            load_token_list(Some(&paths)).unwrap(),
-            Some(vec!["token-a".to_owned(), "token-b".to_owned()])
-        );
-    }
-
-    #[test]
-    fn missing_token_file_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = [
-            write_token(&dir, "a", "token-a"),
-            dir.path().join("does-not-exist"),
-            write_token(&dir, "c", "token-c"),
-        ];
-        assert!(matches!(
-            load_token_list(Some(&paths)),
-            Err(ConfigError::TokenFile(_))
-        ));
-    }
+    use super::{ConfigError, error_chain};
 
     #[test]
     fn error_chain_names_the_token_file() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("does-not-exist");
         let err = ConfigError::Prepare(Box::new(
-            load_token_list(Some(std::slice::from_ref(&missing))).unwrap_err(),
+            server_utils::load_token_list(Some(std::slice::from_ref(&missing)))
+                .unwrap_err()
+                .into(),
         ));
         let msg = error_chain(&err);
         assert!(
@@ -807,16 +684,5 @@ mod tests {
     fn presence_cache_ttl_is_configurable() {
         let set: super::AppConfig = toml::from_str("presenceCacheTtlInS = 3600").unwrap();
         assert_eq!(set.presence_cache_ttl_in_s, 3600);
-    }
-
-    #[test]
-    fn empty_token_file_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let empty = write_token(&dir, "empty", " \n\t\n");
-        let paths = [write_token(&dir, "a", "token-a"), empty.clone()];
-        assert!(matches!(
-            load_token_list(Some(&paths)),
-            Err(ConfigError::EmptyTokenFile(p)) if p == empty
-        ));
     }
 }

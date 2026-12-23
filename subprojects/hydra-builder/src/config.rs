@@ -261,16 +261,13 @@ impl Cli {
 
     #[tracing::instrument(skip(self), err)]
     pub async fn get_authorization_token(&self) -> Result<Option<String>, ConfigError> {
-        if let Some(path) = &self.authorization_file {
-            Ok(Some(
-                fs_err::tokio::read_to_string(path)
-                    .await
-                    .map_err(ConfigError::Reading)?
-                    .trim()
-                    .to_string(),
-            ))
-        } else {
-            Ok(None)
-        }
+        let Some(path) = &self.authorization_file else {
+            return Ok(None);
+        };
+
+        let content = fs_err::tokio::read_to_string(path)
+            .await
+            .map_err(ConfigError::Reading)?;
+        Ok(Some(server_utils::TokenEntry::parse(&content).token))
     }
 }

@@ -143,11 +143,12 @@ use harmonia_store_derivation::realisation::{DrvOutput, Realisation, UnkeyedReal
 use inspectable_channel::InspectableChannel;
 use sha2::{Digest as _, Sha256};
 
-use crate::config::{App, MtlsConfig};
+use crate::config::App;
 use crate::state::build::get_mark_build_sccuess_data;
 pub use crate::state::fod_checker::FodChecker;
 use crate::state::machine::Machines;
 use crate::utils::finish_build_step;
+use server_utils::MtlsConfig;
 
 pub type System = String;
 const MAX_CONCURRENT_BUILD_INJECTION: usize = 50;

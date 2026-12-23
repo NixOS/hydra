@@ -2,10 +2,11 @@
 //!
 //! The `db` crate owns the schema knowledge the whole of Hydra shares,
 //! including how to queue a build without an evaluation, which the queue
-//! runner's debug builds do too. The hidden `adhoc/adhoc` jobset is this
-//! daemon's business alone, so its queries live here, compile-time
-//! checked against the same schema, on the raw connections `db` hands
-//! out for exactly this purpose.
+//! runner's debug builds do too. The jobsets ad-hoc builds are filed
+//! under are this daemon's business alone. These are the hidden
+//! `adhoc/adhoc` jobset and the ones configured for the gRPC API. Their
+//! queries live here, compile-time checked against the same schema, and
+//! run on the raw connections `db` hands out for this purpose.
 
 use db::models::BuildID;
 use sqlx::Connection as _;
@@ -45,7 +46,7 @@ impl AdhocSubmitter {
     /// created on demand and never removed, so re-checking on every
     /// request would be a round trip to learn the same answer.
     pub(crate) async fn new(db: db::Database) -> Result<Self, db::Error> {
-        let jobset_id = ensure_adhoc_jobset(db.get().await?.raw()).await?;
+        let jobset_id = ensure_jobset(db.get().await?.raw(), "adhoc", "adhoc").await?;
         Ok(Self { jobset_id })
     }
 
@@ -71,9 +72,14 @@ impl AdhocSubmitter {
     }
 }
 
-/// Ensure the hidden jobset used for daemon-submitted builds exists,
-/// along with the project and user it hangs off, and return its id.
-async fn ensure_adhoc_jobset(conn: &mut sqlx::PgConnection) -> Result<i32, db::Error> {
+/// Ensures the jobset `project:jobset` exists and returns its id. A
+/// missing jobset is created hidden. A missing project is created hidden
+/// too, owned by the `adhoc` user, which is also created if missing.
+pub(crate) async fn ensure_jobset(
+    conn: &mut sqlx::PgConnection,
+    project: &str,
+    jobset: &str,
+) -> Result<i32, db::Error> {
     let mut tx = conn.begin().await?;
 
     sqlx::query!(
@@ -86,8 +92,9 @@ async fn ensure_adhoc_jobset(conn: &mut sqlx::PgConnection) -> Result<i32, db::E
 
     sqlx::query!(
         "INSERT INTO Projects (name, displayName, description, owner, enabled, hidden)
-         VALUES ('adhoc', 'Ad-hoc', 'Ad-hoc builds via hydra-ad-hoc', 'adhoc', 1, 1)
+         VALUES ($1, $1, 'Ad-hoc builds via hydra-ad-hoc', 'adhoc', 1, 1)
          ON CONFLICT (name) DO NOTHING",
+        project,
     )
     .execute(&mut *tx)
     .await?;
@@ -95,16 +102,21 @@ async fn ensure_adhoc_jobset(conn: &mut sqlx::PgConnection) -> Result<i32, db::E
     sqlx::query!(
         "INSERT INTO Jobsets
             (name, project, description, nixExprInput, nixExprPath, emailOverride, type, hidden)
-         VALUES ('adhoc', 'adhoc', 'Ad-hoc builds via hydra-ad-hoc', '', '', '', 0, 1)
+         VALUES ($2, $1, 'Ad-hoc builds via hydra-ad-hoc', '', '', '', 0, 1)
          ON CONFLICT (project, name) DO NOTHING",
+        project,
+        jobset,
     )
     .execute(&mut *tx)
     .await?;
 
-    let id =
-        sqlx::query_scalar!("SELECT id FROM Jobsets WHERE project = 'adhoc' AND name = 'adhoc'")
-            .fetch_one(&mut *tx)
-            .await?;
+    let id = sqlx::query_scalar!(
+        "SELECT id FROM Jobsets WHERE project = $1 AND name = $2",
+        project,
+        jobset,
+    )
+    .fetch_one(&mut *tx)
+    .await?;
 
     tx.commit().await?;
     Ok(id)
@@ -121,7 +133,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ensure_adhoc_jobset_is_idempotent() {
+    async fn adhoc_jobset_is_idempotent() {
         let (_pg, db) = setup().await;
         let id1 = AdhocSubmitter::new(db.clone()).await.unwrap().jobset_id;
         let id2 = AdhocSubmitter::new(db).await.unwrap().jobset_id;

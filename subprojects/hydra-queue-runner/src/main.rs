@@ -8,20 +8,11 @@ pub mod server;
 pub mod state;
 pub mod utils;
 
-use std::future::Future;
-
 use color_eyre::eyre::{self, WrapErr as _};
 
-use cli::{BindSocket, Cli};
+use cli::Cli;
+use server_utils::{BindSocket, InheritedSockets, Listener};
 use state::State;
-
-type GrpcServer =
-    std::pin::Pin<Box<dyn Future<Output = Result<(), server::grpc::ServerError>> + Send>>;
-
-enum GrpcListener {
-    Tcp(tokio::net::TcpListener),
-    Unix(tokio::net::UnixListener),
-}
 
 #[cfg(not(target_env = "msvc"))]
 #[global_allocator]
@@ -90,7 +81,7 @@ async fn main() -> color_eyre::Result<()> {
 
     let cli = Cli::new();
     let config = config::App::init(&cli.config_path)?;
-    let state = Box::pin(State::new(cli.mtls(), config)).await?;
+    let state = Box::pin(State::new(cli.mtls.clone(), config)).await?;
 
     let lockfile_path = state.config.get_lockfile();
     let _lock = lock_file::LockFile::acquire(&lockfile_path)
@@ -98,86 +89,28 @@ async fn main() -> color_eyre::Result<()> {
 
     state.clear_busy().await?; // clear busy once before starting the queue-runner
 
-    if !state.mtls.configured_correctly() {
-        tracing::error!(
-            "mtls configured inproperly, please pass all options: server_cert_path, server_key_path and client_ca_cert_path!"
-        );
-        return Err(eyre::eyre!("Configuration issue"));
-    }
-
     let task_abort_handles = start_task_loops(&state, &cli);
 
-    // Resolve listeners for both servers. When using socket activation
-    // (ListenFd), we use LISTEN_FDNAMES to map names to fd indices.
-    let mut listenfd = listenfd::ListenFd::from_env();
-    let fd_names: Vec<String> = std::env::var("LISTEN_FDNAMES")
-        .unwrap_or_default()
-        .split(':')
-        .map(String::from)
-        .collect();
-
+    // Socket activation passes both sockets, named `rest` and `grpc`.
+    let mut inherited = InheritedSockets::from_env();
     let http_listener = match &cli.rest_bind {
-        BindSocket::Tcp(s) => tokio::net::TcpListener::bind(s).await?,
-        BindSocket::ListenFd => {
-            let idx = fd_names.iter().position(|n| n == "rest").unwrap_or(0);
-            let std_listener = listenfd
-                .take_tcp_listener(idx)?
-                .ok_or_else(|| eyre::eyre!("No listenfd TCP listener at index {idx} for REST"))?;
-            std_listener.set_nonblocking(true)?;
-            tokio::net::TcpListener::from_std(std_listener)?
-        }
-        BindSocket::Unix(_) => {
-            return Err(eyre::eyre!("HTTP server does not support Unix sockets"));
-        }
-    };
+        BindSocket::Unix(_) => None,
+        bind => match bind.listen(&mut inherited, "rest", 0).await? {
+            Listener::Tcp(l) => Some(l),
+            Listener::Unix(_) => None,
+        },
+    }
+    .ok_or_else(|| eyre::eyre!("HTTP server does not support Unix sockets"))?;
     let http_addr = http_listener.local_addr()?;
-
-    let grpc_listener = match &cli.grpc_bind {
-        BindSocket::Tcp(s) => GrpcListener::Tcp(tokio::net::TcpListener::bind(s).await?),
-        BindSocket::Unix(p) => GrpcListener::Unix(tokio::net::UnixListener::bind(p)?),
-        BindSocket::ListenFd => {
-            let idx = fd_names.iter().position(|n| n == "grpc").unwrap_or(1);
-            // The socket unit may pass a TCP or a Unix socket. On a type
-            // mismatch `take_*` leaves the fd in place, so we can try both.
-            if let Ok(Some(std_listener)) = listenfd.take_tcp_listener(idx) {
-                std_listener.set_nonblocking(true)?;
-                GrpcListener::Tcp(tokio::net::TcpListener::from_std(std_listener)?)
-            } else {
-                let std_listener = listenfd.take_unix_listener(idx)?.ok_or_else(|| {
-                    eyre::eyre!("No listenfd TCP or Unix listener at index {idx} for gRPC")
-                })?;
-                std_listener.set_nonblocking(true)?;
-                GrpcListener::Unix(tokio::net::UnixListener::from_std(std_listener)?)
-            }
-        }
-    };
-
-    let (srv1, grpc_info): (GrpcServer, String) = match grpc_listener {
-        GrpcListener::Tcp(listener) => {
-            let info = listener.local_addr()?.to_string();
-            (
-                Box::pin(server::grpc::Server::run(listener, state.clone())),
-                info,
-            )
-        }
-        GrpcListener::Unix(listener) => {
-            let info = listener.local_addr()?.as_pathname().map_or_else(
-                || "unix:<unnamed>".to_owned(),
-                |p| format!("unix:{}", p.display()),
-            );
-            (
-                Box::pin(server::grpc::Server::run_unix(listener, state.clone())),
-                info,
-            )
-        }
-    };
+    let grpc_listener = cli.grpc_bind.listen(&mut inherited, "grpc", 1).await?;
 
     tracing::info!(
         "QueueRunner listening on grpc: {} and rest: {}",
-        grpc_info,
+        grpc_listener,
         http_addr
     );
 
+    let srv1 = server::grpc::Server::run(grpc_listener, state.clone());
     let srv2 = server::http::Server::run(http_listener, state.clone());
 
     let task = tokio::spawn(async move {

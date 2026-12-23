@@ -1,19 +1,8 @@
 use std::sync::Arc;
 
 use harmonia_store_path::StorePath;
-/// Errors from gRPC server setup and serving.
-#[derive(Debug, thiserror::Error)]
-pub enum ServerError {
-    #[error("gRPC transport error")]
-    Transport(#[from] tonic::transport::Error),
-    #[error("loading mTLS certificate and identity")]
-    Mtls(#[from] crate::config::ConfigError),
-    #[error("reflection service: {0}")]
-    Reflection(#[from] tonic_reflection::server::Error),
-}
 use tokio::sync::mpsc;
 use tonic::service::interceptor::InterceptedService;
-use tower::ServiceBuilder;
 use tracing::Instrument as _;
 
 use crate::state::{Machine, MachineMessage, State};
@@ -25,6 +14,7 @@ use hydra_proto::{
     VersionCheckResponse, builder_request,
     runner_service_server::{RunnerService, RunnerServiceServer},
 };
+use server_utils::{Listener, ServeError, TokenAuth, TokenEntry, TokenList};
 
 fn presigned_upload_to_proto(p: binary_cache::PresignedUpload) -> hydra_proto::PresignedUpload {
     hydra_proto::PresignedUpload {
@@ -122,30 +112,14 @@ fn handle_message(state: &Arc<State>, msg: builder_request::Message) {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct CheckAuthInterceptor {
-    config: crate::config::App,
-}
+/// Tokens are hot-reloaded with the config.
+impl TokenList for crate::config::App {
+    fn enabled(&self) -> bool {
+        self.has_token_list()
+    }
 
-impl tonic::service::Interceptor for CheckAuthInterceptor {
-    fn call(&mut self, req: tonic::Request<()>) -> Result<tonic::Request<()>, tonic::Status> {
-        if self.config.has_token_list() {
-            match req.metadata().get("authorization") {
-                Some(t)
-                    if self.config.check_if_contains_token(
-                        t.to_str()
-                            .map_err(|_| tonic::Status::unauthenticated("No valid auth token"))?
-                            .strip_prefix("Bearer ")
-                            .ok_or_else(|| tonic::Status::unauthenticated("No valid auth token"))?,
-                    ) =>
-                {
-                    Ok(req)
-                }
-                _ => Err(tonic::Status::unauthenticated("No valid auth token")),
-            }
-        } else {
-            Ok(req)
-        }
+    fn find(&self, token: &str) -> Option<TokenEntry> {
+        self.find_token_entry(token)
     }
 }
 
@@ -156,85 +130,21 @@ pub struct Server {
 }
 
 impl Server {
-    /// Serve on a pre-bound TCP listener.
     #[tracing::instrument(skip(listener, state), err)]
-    pub async fn run(
-        listener: tokio::net::TcpListener,
-        state: Arc<State>,
-    ) -> Result<(), ServerError> {
-        let stream = tokio_stream::wrappers::TcpListenerStream::new(listener);
-        Self::serve_incoming(stream, state).await
-    }
-
-    /// Serve on a Unix socket listener.
-    #[tracing::instrument(skip(listener, state), err)]
-    pub async fn run_unix(
-        listener: tokio::net::UnixListener,
-        state: Arc<State>,
-    ) -> Result<(), ServerError> {
-        let stream = tokio_stream::wrappers::UnixListenerStream::new(listener);
-        Self::serve_incoming(stream, state).await
-    }
-
-    async fn serve_incoming<S, IO, IE>(incoming: S, state: Arc<State>) -> Result<(), ServerError>
-    where
-        S: futures_util::Stream<Item = Result<IO, IE>>,
-        IO: tokio::io::AsyncRead
-            + tokio::io::AsyncWrite
-            + tonic::transport::server::Connected
-            + Unpin
-            + Send
-            + 'static,
-        // Required by tonic's `serve_with_incoming` API. We cannot replace this bound with
-        // something else.
-        IE: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
+    pub async fn run(listener: Listener, state: Arc<State>) -> Result<(), ServeError> {
         let service = RunnerServiceServer::new(Self {
             state: state.clone(),
         })
-        .max_decoding_message_size(50 * 1024 * 1024)
-        .max_encoding_message_size(50 * 1024 * 1024);
-        let intercepted_service = InterceptedService::new(
-            service,
-            CheckAuthInterceptor {
-                config: state.config.clone(),
-            },
-        );
-
-        let mut server = tonic::transport::Server::builder().layer(
-            ServiceBuilder::new()
-                .layer(
-                    tower_http::trace::TraceLayer::new_for_grpc().make_span_with(
-                        tower_http::trace::DefaultMakeSpan::new()
-                            .level(tracing::Level::INFO)
-                            .include_headers(false),
-                    ),
-                )
-                .map_request(hydra_tracing::propagate::accept_trace),
-        );
-
-        if state.mtls.enabled() {
-            tracing::info!("Using mtls");
-            let (client_ca_cert, server_identity) = state.mtls.get().await?;
-
-            let tls = tonic::transport::ServerTlsConfig::new()
-                .identity(server_identity)
-                .client_ca_root(client_ca_cert);
-            server = server.tls_config(tls)?;
-        }
-        let reflection_service = tonic_reflection::server::Builder::configure()
-            .register_encoded_file_descriptor_set(hydra_proto::FILE_DESCRIPTOR_SET)
-            .build_v1()?;
-
-        let (_health_reporter, health_service) = tonic_health::server::health_reporter();
-        server
-            .add_service(health_service)
-            .add_service(reflection_service)
-            .add_service(intercepted_service)
-            .serve_with_incoming(incoming)
-            .await?;
-
-        Ok(())
+        .max_decoding_message_size(hydra_proto::MAX_MESSAGE_SIZE)
+        .max_encoding_message_size(hydra_proto::MAX_MESSAGE_SIZE);
+        let service = InterceptedService::new(service, TokenAuth(state.config.clone()));
+        server_utils::serve(
+            listener,
+            tonic::service::Routes::new(service),
+            &state.mtls,
+            hydra_proto::FILE_DESCRIPTOR_SET,
+        )
+        .await
     }
 }
 
@@ -293,6 +203,8 @@ impl RunnerService for Server {
     ) -> BuilderResult<Self::OpenTunnelStream> {
         use tokio_stream::StreamExt as _;
 
+        let token_entry = req.extensions().get::<TokenEntry>().cloned();
+
         let mut stream = req.into_inner();
         let (input_tx, mut input_rx) = mpsc::channel::<MachineMessage>(128);
         let use_presigned_uploads = self.state.config.use_presigned_uploads();
@@ -319,6 +231,34 @@ impl RunnerService for Server {
         let Some(machine) = machine else {
             return Err(tonic::Status::invalid_argument("No Ping message was sent"));
         };
+
+        // Reject a builder claiming features its token does not allow.
+        if let Some(entry) = &token_entry {
+            for (kind, claimed, allowed) in [
+                (
+                    "supported",
+                    &machine.supported_features[..],
+                    &entry.allowed_supported_features,
+                ),
+                (
+                    "mandatory",
+                    &machine.mandatory_features[..],
+                    &entry.allowed_mandatory_features,
+                ),
+            ] {
+                let disallowed = TokenEntry::disallowed(claimed, allowed.as_deref());
+                if !disallowed.is_empty() {
+                    tracing::error!(
+                        "Machine {} claims disallowed {kind}_features: {disallowed:?}. Allowed: {:?}",
+                        machine.hostname,
+                        allowed.as_deref().unwrap_or_default(),
+                    );
+                    return Err(tonic::Status::permission_denied(format!(
+                        "Token does not allow one or more claimed {kind} features"
+                    )));
+                }
+            }
+        }
 
         let state = self.state.clone();
         let machine_id = state.insert_machine(machine.clone()).await;
@@ -454,7 +394,11 @@ impl RunnerService for Server {
             .connect()
             .await
             .map_err(|e| tonic::Status::internal(format!("daemon connection failed: {e}")))?;
-        store_transfer::import::import(&mut conn, req.into_inner())
+        store_transfer::import::import(
+            &mut conn,
+            req.into_inner(),
+            store_transfer::import::Trust::Trusted,
+        )
             .await
             .map_err(|e| tonic::Status::internal(format!("import error: {e}")))?;
         Ok(tonic::Response::new(hydra_proto::Empty {}))
