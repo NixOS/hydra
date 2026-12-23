@@ -807,27 +807,38 @@ fn format_failure(e: &JobFailure) -> String {
     strip_ansi(&format!("{report:#}"))
 }
 
-/// The daemon's `error_msg` embeds the last N build-log lines, which Hydra
-/// already stores and links separately, so only its first line is kept. That
-/// line is the only record of failures Nix detects after the builder exits,
-/// such as an output check rejecting a reference.
+/// The daemon's `error_msg` ends with the last N build-log lines, which Hydra
+/// already stores and links. We drop that tail and keep the rest, because it
+/// is the only record of failures Nix detects after the builder exits, such as
+/// a rejected reference or a fixed-output hash mismatch.
 fn build_failure_message(
     drv: &StorePath,
     f: &harmonia_protocol::daemon_wire::types2::BuildResultFailure,
 ) -> String {
     let reason = failure_reason(f.status);
-    match first_error_line(&f.error_msg) {
-        Some(line) => format!("Build of '{drv}' failed: {reason}: {line}"),
+    match error_reason(&f.error_msg) {
+        Some(msg) => format!("Build of '{drv}' failed: {reason}: {msg}"),
         None => format!("Build of '{drv}' failed: {reason} (see log)"),
     }
 }
 
-fn first_error_line(error_msg: &[u8]) -> Option<String> {
-    strip_ansi(&String::from_utf8_lossy(error_msg))
+/// Returns `error_msg` without the "Last N log lines:" tail that nix appends to
+/// builder failures, or `None` if nothing is left.
+// Lossy on purpose: `error_msg` embeds raw build output, and a garbled byte is
+// better than losing the failure reason.
+#[allow(clippy::disallowed_methods)]
+fn error_reason(error_msg: &[u8]) -> Option<String> {
+    let msg = strip_ansi(&String::from_utf8_lossy(error_msg));
+    let reason = msg
         .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(str::to_owned)
+        .take_while(|line| {
+            let line = line.trim();
+            !(line.starts_with("Last ") && line.ends_with(" log lines:"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let reason = reason.trim();
+    (!reason.is_empty()).then(|| reason.to_owned())
 }
 
 fn failure_reason(status: FailureStatus) -> &'static str {
@@ -1495,20 +1506,37 @@ fn build_client_options(
 
 #[cfg(test)]
 mod tests {
-    use super::{first_error_line, strip_ansi};
+    use super::{error_reason, strip_ansi};
 
     #[test]
-    fn first_error_line_keeps_the_reason_and_drops_the_log_tail() {
+    fn error_reason_keeps_rejected_references() {
         let msg = b"\n\x1b[31;1moutput '/nix/store/x-libv8' is not allowed to refer to the following paths:\x1b[0m\n  /nix/store/x\n";
         assert_eq!(
-            first_error_line(msg).as_deref(),
-            Some("output '/nix/store/x-libv8' is not allowed to refer to the following paths:")
+            error_reason(msg).as_deref(),
+            Some(
+                "output '/nix/store/x-libv8' is not allowed to refer to the following paths:\n  /nix/store/x"
+            )
         );
     }
 
     #[test]
-    fn first_error_line_is_none_for_an_empty_message() {
-        assert_eq!(first_error_line(b" \n\n"), None);
+    fn error_reason_keeps_fixed_output_hashes() {
+        let msg = "hash mismatch in fixed-output derivation '/nix/store/x.drv':\n  specified: sha256-AAAA\n     got:    sha256-BBBB";
+        assert_eq!(error_reason(msg.as_bytes()).as_deref(), Some(msg));
+    }
+
+    #[test]
+    fn error_reason_drops_the_log_tail() {
+        let msg = b"Cannot build '/nix/store/x.drv'.\nReason: builder failed with exit code 1.\nLast 2 log lines:\n> foo\n> bar\nFor full logs, run:\n  nix log /nix/store/x.drv\n";
+        assert_eq!(
+            error_reason(msg).as_deref(),
+            Some("Cannot build '/nix/store/x.drv'.\nReason: builder failed with exit code 1.")
+        );
+    }
+
+    #[test]
+    fn error_reason_is_none_for_an_empty_message() {
+        assert_eq!(error_reason(b" \n\n"), None);
     }
 
     #[test]
