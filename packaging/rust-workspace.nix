@@ -5,6 +5,7 @@
   runCommand,
   version,
   craneLib,
+  cacert,
   protobuf,
   pkg-config,
   rust-jemalloc-sys,
@@ -111,12 +112,15 @@ let
   );
 
   # Runs the workspace's unit tests. DB tests spin up their own Postgres via
-  # `test-utils`, so it only has to be on PATH.
+  # `test-utils`, so it only has to be on PATH. S3 clients need CA certificates.
   tests = craneLib.cargoNextest (
     commonArgs
     // {
       inherit cargoArtifacts;
-      nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ postgresql_17 ];
+      nativeBuildInputs = commonArgs.nativeBuildInputs ++ [
+        cacert
+        postgresql_17
+      ];
       cargoNextestExtraArgs = "--workspace";
     }
   );

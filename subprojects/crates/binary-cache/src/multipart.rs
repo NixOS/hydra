@@ -15,6 +15,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
+use harmonia_utils_hash::{Algorithm, Context, Hash, fmt::Base16};
 use object_store::aws::AmazonS3;
 use object_store::multipart::MultipartStore as _;
 use object_store::path::Path;
@@ -76,13 +77,12 @@ pub struct CompletedPart {
     pub etag: String,
 }
 
-/// Whether finalising a write-once object actually wrote it.
+/// What a write-once object holds after finalising an upload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteOutcome {
-    /// This request wrote the object.
+    /// This upload's bytes.
     Created,
-    /// The object already existed (the conditional write returned 412); a
-    /// different upload's compression is what is stored.
+    /// An existing object, maybe with a different compression.
     AlreadyExists,
 }
 
@@ -229,7 +229,7 @@ impl MultipartPresigner {
             start = end + 1;
             part_number += 1;
         }
-        self.complete(key, &upload_id, parts).await?;
+        self.complete(key, &upload_id, &parts).await?;
         Ok(())
     }
 
@@ -284,20 +284,17 @@ impl MultipartPresigner {
         Ok(parts)
     }
 
-    /// Finalise the upload from the builder-reported part `ETag`s, sent with
-    /// `If-None-Match: *` so `nar/<hash>` is write-once and never overwritten
-    /// with a different compression (which would diverge from Fastly's cached
-    /// copy). A 412 means another upload already stored a valid compression, so
-    /// it counts as success: the object decompresses to the same `NarHash`.
+    /// Finalise the upload from its sorted `parts`. `If-None-Match: *` keeps
+    /// `nar/<hash>` write-once, so it can't diverge from Fastly's cached copy.
+    /// A 412 counts as success, since the stored NAR has the same `NarHash`.
     #[tracing::instrument(skip(self, parts), err)]
     pub(crate) async fn complete(
         &self,
         key: &str,
         upload_id: &str,
-        mut parts: Vec<CompletedPart>,
+        parts: &[CompletedPart],
     ) -> Result<WriteOutcome, CacheError> {
-        parts.sort_by_key(|p| p.part_number);
-        let body = complete_multipart_xml(&parts);
+        let body = complete_multipart_xml(parts);
 
         let options = SignedUrlOptions::default()
             .with_query([("uploadId", upload_id)])
@@ -391,9 +388,23 @@ fn complete_multipart_xml(parts: &[CompletedPart]) -> String {
     xml
 }
 
+/// `ETag` S3 gives the assembled object, or `None` if a part's isn't an md5.
+pub(crate) fn multipart_etag(parts: &[CompletedPart]) -> Option<String> {
+    let mut md5 = Context::new(Algorithm::MD5);
+    for part in parts {
+        md5.update(Base16::<Hash>::parse(Algorithm::MD5, part.etag.trim_matches('"')).ok()?);
+    }
+    Some(format!("\"{:#x}-{}\"", md5.finish(), parts.len()))
+}
+
 #[cfg(test)]
 mod tests {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
     use super::*;
+    use crate::{
+        S3BinaryCacheClient, S3CacheConfig, S3ClientConfig, S3CredentialsConfig, S3Scheme,
+    };
 
     #[test]
     fn part_size_clamps_to_bounds() {
@@ -429,6 +440,74 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// Answers completions with `status`, and already stores an object with `etag`.
+    async fn serve_existing_object(listener: &tokio::net::TcpListener, status: &str, etag: &str) {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !(request.ends_with(b"</CompleteMultipartUpload>")
+                || request.starts_with(b"HEAD") && request.ends_with(b"\r\n\r\n"))
+            {
+                assert_ne!(stream.read_buf(&mut request).await.unwrap(), 0);
+            }
+            let request = String::from_utf8(request).unwrap();
+            let head = if request.starts_with("HEAD") {
+                format!("200 OK\r\nContent-Length: 1\r\nETag: \"{etag}-2\"")
+            } else {
+                assert!(request.contains("if-none-match: *"), "{request}");
+                format!("{status}\r\nContent-Length: 0")
+            };
+            let response = format!("HTTP/1.1 {head}\r\nConnection: close\r\n\r\n");
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn existing_object_is_ours_only_if_etag_matches() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let client_config = S3ClientConfig::new("cache".into())
+            .with_scheme(Some(S3Scheme::HTTP))
+            .with_endpoint(Some(&endpoint))
+            .with_credentials(Some(S3CredentialsConfig {
+                access_key_id: "id".into(),
+                secret_access_key: "secret".into(),
+            }));
+        let client = S3BinaryCacheClient::new(
+            S3CacheConfig::new(client_config)
+                .with_presence_cache(dir.path().join("presence.db"), Duration::ZERO),
+        )
+        .await
+        .unwrap();
+        // md5 of "b" and "a", out of order.
+        let parts = [
+            (2, "92eb5ffee6ae2fec3ad71c777531578f"),
+            (1, "\"0cc175b9c0f1b6a831c399e269772661\""),
+        ]
+        .map(|(part_number, etag)| CompletedPart {
+            part_number,
+            etag: etag.into(),
+        });
+
+        // A retry gets a 404 if the first attempt already finished the upload.
+        for status in ["412 Precondition Failed", "404 Not Found"] {
+            for (etag, expected) in [
+                ("96e024ba2074fe77e8e965ba43a704be", WriteOutcome::Created),
+                (
+                    "00000000000000000000000000000000",
+                    WriteOutcome::AlreadyExists,
+                ),
+            ] {
+                let outcome = tokio::select! {
+                    outcome = client.complete_multipart_upload("nar/x.nar", "id", parts.to_vec()) => outcome,
+                    () = serve_existing_object(&listener, status, etag) => unreachable!(),
+                };
+                assert_eq!(outcome.unwrap(), expected, "{status}, {etag}");
+            }
+        }
     }
 
     #[test]
