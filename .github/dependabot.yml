@@ -12,11 +12,14 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    allow:
+      - dependency-type: "all"
     ignore:
       # All harmonia crates share one git rev, so the harmonia-protocol PR bumps them all.
       - dependency-name: "harmonia-store-remote"
     groups:
-      # Group patches only, since Cargo treats a 0.x minor bump as breaking.
-      rust-patch:
+      # Dependabot treats a 0.x minor bump as major for Cargo, so this has no breaking bumps.
+      rust-compatible:
         update-types:
+          - "minor"
           - "patch"
