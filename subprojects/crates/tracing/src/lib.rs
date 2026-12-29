@@ -67,6 +67,10 @@ impl Drop for TracingGuard {
 #[cfg(feature = "otel")]
 fn init_tracer_provider()
 -> Result<opentelemetry_sdk::trace::SdkTracerProvider, opentelemetry_otlp::ExporterBuildError> {
+    opentelemetry::global::set_text_map_propagator(
+        opentelemetry_sdk::propagation::TraceContextPropagator::new(),
+    );
+
     let exporter = opentelemetry_otlp::SpanExporter::builder().build()?;
 
     Ok(opentelemetry_sdk::trace::SdkTracerProvider::builder()
