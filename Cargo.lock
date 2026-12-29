@@ -1343,7 +1343,7 @@ dependencies = [
 [[package]]
 name = "harmonia-file-core"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
+source = "git+https://github.com/nix-community/harmonia.git#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa"
 dependencies = [
  "serde",
  "serde_json",
@@ -1353,7 +1353,7 @@ dependencies = [
 [[package]]
 name = "harmonia-file-nar"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
+source = "git+https://github.com/nix-community/harmonia.git#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa"
 dependencies = [
  "bstr",
  "bytes",
@@ -1377,7 +1377,7 @@ dependencies = [
 [[package]]
 name = "harmonia-protocol"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
+source = "git+https://github.com/nix-community/harmonia.git#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa"
 dependencies = [
  "async-stream",
  "bstr",
@@ -1411,7 +1411,7 @@ dependencies = [
 [[package]]
 name = "harmonia-protocol-derive"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
+source = "git+https://github.com/nix-community/harmonia.git#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1421,7 +1421,7 @@ dependencies = [
 [[package]]
 name = "harmonia-store-aterm"
 version = "0.0.0-alpha.0"
-source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
+source = "git+https://github.com/nix-community/harmonia.git#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa"
 dependencies = [
  "bytes",
  "harmonia-store-content-address",
@@ -1437,7 +1437,7 @@ dependencies = [
 [[package]]
 name = "harmonia-store-build-result"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
+source = "git+https://github.com/nix-community/harmonia.git#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa"
 dependencies = [
  "harmonia-store-derivation",
  "num_enum",
@@ -1447,7 +1447,7 @@ dependencies = [
 [[package]]
 name = "harmonia-store-content-address"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
+source = "git+https://github.com/nix-community/harmonia.git#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa"
 dependencies = [
  "data-encoding",
  "derive_more",
@@ -1460,7 +1460,7 @@ dependencies = [
 [[package]]
 name = "harmonia-store-derivation"
 version = "0.0.0-alpha.0"
-source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
+source = "git+https://github.com/nix-community/harmonia.git#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa"
 dependencies = [
  "bytes",
  "data-encoding",
@@ -1480,7 +1480,7 @@ dependencies = [
 [[package]]
 name = "harmonia-store-nar-info"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
+source = "git+https://github.com/nix-community/harmonia.git#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa"
 dependencies = [
  "harmonia-store-content-address",
  "harmonia-store-path",
@@ -1496,7 +1496,7 @@ dependencies = [
 [[package]]
 name = "harmonia-store-path"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
+source = "git+https://github.com/nix-community/harmonia.git#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa"
 dependencies = [
  "derive_more",
  "harmonia-utils-base-encoding",
@@ -1509,7 +1509,7 @@ dependencies = [
 [[package]]
 name = "harmonia-store-path-info"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
+source = "git+https://github.com/nix-community/harmonia.git#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa"
 dependencies = [
  "harmonia-store-content-address",
  "harmonia-store-path",
@@ -1523,7 +1523,7 @@ dependencies = [
 [[package]]
 name = "harmonia-store-remote"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
+source = "git+https://github.com/nix-community/harmonia.git#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa"
 dependencies = [
  "async-stream",
  "futures-core",
@@ -1544,7 +1544,7 @@ dependencies = [
 [[package]]
 name = "harmonia-utils-base-encoding"
 version = "0.0.0-alpha.0"
-source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
+source = "git+https://github.com/nix-community/harmonia.git#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa"
 dependencies = [
  "data-encoding",
  "derive_more",
@@ -1554,7 +1554,7 @@ dependencies = [
 [[package]]
 name = "harmonia-utils-hash"
 version = "0.0.0-alpha.0"
-source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
+source = "git+https://github.com/nix-community/harmonia.git#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa"
 dependencies = [
  "aws-lc-rs",
  "blake3",
@@ -1572,7 +1572,7 @@ dependencies = [
 [[package]]
 name = "harmonia-utils-io"
 version = "0.0.0-alpha.0"
-source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
+source = "git+https://github.com/nix-community/harmonia.git#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1586,7 +1586,7 @@ dependencies = [
 [[package]]
 name = "harmonia-utils-signature"
 version = "3.3.0"
-source = "git+https://github.com/nix-community/harmonia.git#f97ec1c297744ba7e34dca0f8c02b4ebd61e35ab"
+source = "git+https://github.com/nix-community/harmonia.git#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa"
 dependencies = [
  "data-encoding",
  "ed25519-dalek",
