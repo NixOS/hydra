@@ -154,31 +154,14 @@ impl MultipartPresigner {
             .headers(options.signed_headers))
     }
 
-    async fn send_signed(
-        &self,
-        method: Method,
-        key: &str,
-        options: SignedUrlOptions,
-    ) -> Result<String, CacheError> {
-        let body = self
-            .signed_request(method, key, options)
+    async fn send_copy(&self, key: &str, options: SignedUrlOptions) -> Result<String, CacheError> {
+        let response = self
+            .signed_request(Method::PUT, key, options)
             .await?
             .send()
             .await
-            .map_err(|e| presign_err(key, e))?
-            .error_for_status()
-            .map_err(|e| presign_err(key, e))?
-            .text()
-            .await
             .map_err(|e| presign_err(key, e))?;
-        // Copy operations may return 200 OK with an <Error> element in the body.
-        if let Ok(error) = quick_xml::de::from_str::<S3ErrorResponse>(&body) {
-            return Err(CacheError::Other(format!(
-                "S3 request for {key} failed: {} ({})",
-                error.message, error.code
-            )));
-        }
-        Ok(body)
+        read_etag(key, response).await
     }
 
     /// Server-side copy of `key` from `source_bucket` (same endpoint) into this
@@ -197,7 +180,7 @@ impl MultipartPresigner {
         let options = SignedUrlOptions::default().with_signed_header(COPY_SOURCE, copy_source);
 
         if size <= MAX_COPY_OBJECT_SIZE {
-            self.send_signed(Method::PUT, key, options).await?;
+            self.send_copy(key, options).await?;
             return Ok(());
         }
 
@@ -218,14 +201,8 @@ impl MultipartPresigner {
                     HeaderValue::try_from(format!("bytes={start}-{end}"))
                         .map_err(|e| presign_err(key, e))?,
                 );
-            let body = self.send_signed(Method::PUT, key, part_options).await?;
-            let result: CopyResult = quick_xml::de::from_str(&body).map_err(|e| {
-                CacheError::Other(format!("invalid UploadPartCopy response for {key}: {e}"))
-            })?;
-            parts.push(CompletedPart {
-                part_number,
-                etag: result.etag,
-            });
+            let etag = self.send_copy(key, part_options).await?;
+            parts.push(CompletedPart { part_number, etag });
             start = end + 1;
             part_number += 1;
         }
@@ -313,9 +290,7 @@ impl MultipartPresigner {
         if response.status() == reqwest::StatusCode::PRECONDITION_FAILED {
             return Ok(WriteOutcome::AlreadyExists);
         }
-        response
-            .error_for_status()
-            .map_err(|e| presign_err(key, e))?;
+        read_etag(key, response).await?;
         Ok(WriteOutcome::Created)
     }
 
@@ -342,14 +317,38 @@ impl MultipartPresigner {
     }
 }
 
-/// `CopyObjectResult` / `CopyPartResult` response body.
+/// S3 may send `200 OK` before it is done, and report a failure in the body.
+async fn read_etag(key: &str, response: reqwest::Response) -> Result<String, CacheError> {
+    let body = response
+        .error_for_status()
+        .map_err(|e| presign_err(key, e))?
+        .text()
+        .await
+        .map_err(|e| presign_err(key, e))?;
+    parse_etag(key, &body)
+}
+
+fn parse_etag(key: &str, body: &str) -> Result<String, CacheError> {
+    // Check errors first, they can have an `ETag` too.
+    if let Ok(error) = quick_xml::de::from_str::<S3ErrorResponse>(body) {
+        return Err(CacheError::Other(format!(
+            "S3 request for {key} failed: {} ({})",
+            error.message, error.code
+        )));
+    }
+    quick_xml::de::from_str::<ETagResult>(body)
+        .map(|result| result.etag)
+        .map_err(|e| CacheError::Other(format!("invalid S3 response for {key}: {e}")))
+}
+
+/// Body of a successful copy or completion.
 #[derive(Debug, serde::Deserialize)]
-struct CopyResult {
+struct ETagResult {
     #[serde(rename = "ETag")]
     etag: String,
 }
 
-/// S3 `<Error>` body, which copy operations may return with a 200 status.
+/// S3 `<Error>` body.
 #[derive(Debug, serde::Deserialize)]
 struct S3ErrorResponse {
     #[serde(rename = "Code")]
@@ -409,26 +408,23 @@ mod tests {
     }
 
     #[test]
-    fn parses_copy_result() {
-        let xml = r"<CopyObjectResult><LastModified>t</LastModified><ETag>&quot;abc&quot;</ETag></CopyObjectResult>";
-        let result: CopyResult = quick_xml::de::from_str(xml).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(result.etag, "\"abc\"");
-        assert!(quick_xml::de::from_str::<CopyResult>("<nope/>").is_err());
+    fn parses_etag_from_results() {
+        for body in [
+            r"<CopyObjectResult><LastModified>t</LastModified><ETag>&quot;abc&quot;</ETag></CopyObjectResult>",
+            "\n  <?xml version=\"1.0\"?>\n  <CompleteMultipartUploadResult><Key>k</Key><ETag>\"abc\"</ETag></CompleteMultipartUploadResult>",
+        ] {
+            let etag = parse_etag("key", body).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(etag, "\"abc\"");
+        }
     }
 
     #[test]
-    fn parses_error_response() {
-        let xml = r"<Error><Code>AccessDenied</Code><Message>nope</Message></Error>";
-        let error: S3ErrorResponse = quick_xml::de::from_str(xml).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(error.code, "AccessDenied");
-        assert_eq!(error.message, "nope");
-        // Copy results must not be mistaken for errors.
-        assert!(
-            quick_xml::de::from_str::<S3ErrorResponse>(
-                r"<CopyPartResult><ETag>x</ETag></CopyPartResult>"
-            )
-            .is_err()
-        );
+    fn rejects_failure_in_ok_body() {
+        let body = "  <Error><Code>InvalidPart</Code><Message>nope</Message><ETag>x</ETag></Error>";
+        let error = parse_etag("key", body).expect_err("error body");
+        assert!(error.to_string().contains("nope (InvalidPart)"));
+        // S3 sends whitespace until it is done.
+        assert!(parse_etag("key", "  \n ").is_err());
     }
 
     #[test]
