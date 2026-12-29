@@ -20,7 +20,7 @@ jobs:
       with:
         name: hydra-test-cache
         authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
-    - uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
+    - uses: Mic92/hestia@3810628b712e04690a9b526954d6036ed3240410 # v3.2.0
     - run: nix-build -A checks.x86_64-linux.formatter
 
   openapi:
@@ -35,7 +35,7 @@ jobs:
       with:
         name: hydra-test-cache
         authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
-    - uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
+    - uses: Mic92/hestia@3810628b712e04690a9b526954d6036ed3240410 # v3.2.0
     - run: nix-build -A checks.x86_64-linux.validate-openapi
 
   clippy:
@@ -50,7 +50,7 @@ jobs:
       with:
         name: hydra-test-cache
         authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
-    - uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
+    - uses: Mic92/hestia@3810628b712e04690a9b526954d6036ed3240410 # v3.2.0
     - run: nix-build -A checks.x86_64-linux.clippyAll
 
   perlcritic:
@@ -65,5 +65,5 @@ jobs:
       with:
         name: hydra-test-cache
         authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
-    - uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
+    - uses: Mic92/hestia@3810628b712e04690a9b526954d6036ed3240410 # v3.2.0
     - run: nix-build -A checks.x86_64-linux.perlcritic
