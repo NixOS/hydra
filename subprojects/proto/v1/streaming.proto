@@ -44,6 +44,7 @@ message BuilderRequest {
     JoinMessage join = 1;
     PingMessage ping = 2;
   }
+  map<string, string> metadata = 3;
 }
 
 message JoinMessage {
@@ -111,6 +112,7 @@ message RunnerRequest {
     BuildMessage build = 4;
     AbortMessage abort = 5;
   }
+  map<string, string> metadata = 6;
 }
 
 message JoinResponse {

@@ -9,7 +9,9 @@ use db::models::BuildID;
 
 use super::{RemoteBuild, System};
 use crate::config::{MachineFreeFn, MachineSortFn};
-use hydra_proto::{AbortMessage, BuildMessage, JoinMessage, PresignedUploadOpts, runner_request};
+use hydra_proto::{
+    AbortMessage, BuildMessage, JoinMessage, PresignedUploadOpts, RunnerRequest, runner_request,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MachineError {
@@ -17,16 +19,28 @@ pub enum MachineError {
     ConfigIncompat(String),
 
     #[error("failed to send message to machine: channel closed")]
-    Channel(#[from] mpsc::error::SendError<Message>),
+    Channel(Box<mpsc::error::SendError<RunnerRequest>>),
 
     #[error("failed to send message to machine: {0}")]
-    TrySend(#[from] mpsc::error::TrySendError<Message>),
+    TrySend(Box<mpsc::error::TrySendError<RunnerRequest>>),
 
     #[error("machine was removed")]
     Closed,
 
     #[error("parsing machine UUID")]
     Uuid(#[from] uuid::Error),
+}
+
+impl From<mpsc::error::SendError<RunnerRequest>> for MachineError {
+    fn from(error: mpsc::error::SendError<RunnerRequest>) -> Self {
+        Self::Channel(Box::new(error))
+    }
+}
+
+impl From<mpsc::error::TrySendError<RunnerRequest>> for MachineError {
+    fn from(error: mpsc::error::TrySendError<RunnerRequest>) -> Self {
+        Self::TrySend(Box::new(error))
+    }
 }
 
 pub use hydra_proto::Pressure;
@@ -536,7 +550,7 @@ pub enum Message {
 
 impl Message {
     #[must_use]
-    pub fn into_request(self) -> hydra_proto::RunnerRequest {
+    pub fn into_request(self) -> RunnerRequest {
         let msg = match self {
             Self::ConfigUpdate(m) => runner_request::Message::ConfigUpdate(m),
             Self::BuildMessage {
@@ -563,7 +577,10 @@ impl Message {
             }),
         };
 
-        hydra_proto::RunnerRequest { message: Some(msg) }
+        RunnerRequest {
+            message: Some(msg),
+            metadata: hydra_tracing::propagate::get_trace_metadata(),
+        }
     }
 }
 
@@ -765,7 +782,7 @@ pub struct Machine {
     pub nix_version: String,
     pub joined_at: jiff::Timestamp,
 
-    msg_queue: mpsc::Sender<Message>,
+    msg_queue: mpsc::Sender<RunnerRequest>,
     pub stats: Arc<Stats>,
     pub jobs: Arc<parking_lot::RwLock<Jobs>>,
 }
@@ -809,7 +826,7 @@ impl Machine {
     #[tracing::instrument(skip(tx), err)]
     pub fn new(
         msg: JoinMessage,
-        tx: mpsc::Sender<Message>,
+        tx: mpsc::Sender<RunnerRequest>,
         use_presigned_uploads: bool,
         forced_substituters: &[String],
     ) -> Result<Self, MachineError> {
@@ -888,16 +905,19 @@ impl Machine {
         // dispatch loop. If the send fails, `detach_unsent_job` removes the job
         // and the caller cleans up. Otherwise a builder report or
         // `remove_machine` finalizes it.
-        if let Err(e) = self.msg_queue.try_send(Message::BuildMessage {
-            build_id,
-            drv,
-            max_log_size,
-            max_output_size,
-            max_silent_time,
-            build_timeout,
-            presigned_url_opts,
-            resolved_drv: Box::new(resolved_drv),
-        }) && self.detach_unsent_job(&path)
+        if let Err(e) = self.msg_queue.try_send(
+            Message::BuildMessage {
+                build_id,
+                drv,
+                max_log_size,
+                max_output_size,
+                max_silent_time,
+                build_timeout,
+                presigned_url_opts,
+                resolved_drv: Box::new(resolved_drv),
+            }
+            .into_request(),
+        ) && self.detach_unsent_job(&path)
         {
             return Err(e.into());
         }
@@ -918,7 +938,7 @@ impl Machine {
     #[tracing::instrument(skip(self), fields(build_id=%build_id), err)]
     pub async fn abort_build(&self, build_id: uuid::Uuid) -> Result<(), MachineError> {
         self.msg_queue
-            .send(Message::AbortMessage { build_id })
+            .send(Message::AbortMessage { build_id }.into_request())
             .await?;
 
         // dont remove job from machine now, we will do that when the job is set to failed/cancelled
@@ -927,7 +947,9 @@ impl Machine {
 
     #[tracing::instrument(skip(self), err)]
     pub async fn publish_config_update(&self, change: ConfigUpdate) -> Result<(), MachineError> {
-        self.msg_queue.send(Message::ConfigUpdate(change)).await?;
+        self.msg_queue
+            .send(Message::ConfigUpdate(change).into_request())
+            .await?;
         Ok(())
     }
 
@@ -1156,7 +1178,7 @@ mod tests {
         hostname: &str,
         max_jobs: u32,
         current_jobs: u64,
-        tx: mpsc::Sender<Message>,
+        tx: mpsc::Sender<RunnerRequest>,
     ) -> Arc<Machine> {
         let stats = Stats::new();
         stats.store_current_jobs(current_jobs);
@@ -1245,7 +1267,7 @@ mod tests {
 
         assert!(matches!(
             dispatch(&m, drv("second")),
-            Err(MachineError::TrySend(mpsc::error::TrySendError::Full(_)))
+            Err(MachineError::TrySend(v)) if matches!(v.as_ref(), &mpsc::error::TrySendError::Full(_))
         ));
         let paths: Vec<_> = m.jobs.read().iter().map(|j| j.path.clone()).collect();
         assert_eq!(paths, [drv("first")]);
@@ -1281,7 +1303,7 @@ mod tests {
         let m = machine("m", 8, 0);
         assert!(matches!(
             dispatch(&m, drv("test")),
-            Err(MachineError::TrySend(mpsc::error::TrySendError::Closed(_)))
+            Err(MachineError::TrySend(v)) if matches!(v.as_ref(), &mpsc::error::TrySendError::Closed(_))
         ));
         assert!(m.jobs.read().is_empty());
     }

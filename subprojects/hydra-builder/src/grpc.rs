@@ -9,6 +9,7 @@ use tonic::{
     service::interceptor::InterceptedService,
     transport::{Channel, Endpoint},
 };
+use tracing::Instrument;
 
 use backon::RetryableWithContext as _;
 use harmonia_store_path::StorePath;
@@ -375,25 +376,28 @@ pub async fn start_bidirectional_stream(
     let state2 = state.clone();
     let ping_stream = async_stream::stream! {
         yield BuilderRequest {
-            message: Some(builder_request::Message::Join(join_msg))
+            message: Some(builder_request::Message::Join(join_msg)),
+            metadata: hydra_tracing::propagate::get_trace_metadata(),
         };
 
         let mut interval = tokio::time::interval(Duration::from_secs(state.config.ping_interval));
         loop {
             interval.tick().await;
 
-            let ping = match state.get_ping_message() {
-                Ok(v) => builder_request::Message::Ping(v),
+            let span = tracing::info_span!("ping");
+            let msg = match span.in_scope(|| state.get_ping_message().map(|ping| BuilderRequest {
+                message: Some(builder_request::Message::Ping(ping)),
+                metadata: hydra_tracing::propagate::get_trace_metadata(),
+            })) {
+                Ok(v) => v,
                 Err(e) => {
                     tracing::error!("Failed to construct ping message: {e}");
                     continue
                 },
             };
-            tracing::debug!("sending ping: {ping:?}");
+            tracing::debug!("sending ping: {:?}", msg.message);
 
-            yield BuilderRequest {
-                message: Some(ping)
-            };
+            yield msg;
         }
     };
 
@@ -412,14 +416,27 @@ pub async fn start_bidirectional_stream(
 
     let mut consecutive_failure_count = 0;
     while let Some(item) = stream.next().await {
-        match item.map(|v| v.message) {
-            Ok(Some(v)) => {
+        match item {
+            Ok(hydra_proto::RunnerRequest {
+                message: Some(v),
+                metadata,
+            }) => {
                 consecutive_failure_count = 0;
-                if let Err(err) = handle_request(state2.clone(), v).await {
+                let name = match v {
+                    runner_request::Message::Join(_) => "RunnerRequest/Join",
+                    runner_request::Message::ConfigUpdate(_) => "RunnerRequest/ConfigUpdate",
+                    runner_request::Message::Ping(_) => "RunnerRequest/Ping",
+                    runner_request::Message::Build(_) => "RunnerRequest/Build",
+                    runner_request::Message::Abort(_) => "RunnerRequest/Abort",
+                };
+                let mut span =
+                    tracing::info_span!("RunnerRequest", otel.name = name, otel.kind = "server");
+                hydra_tracing::propagate::attach_context(&mut span, &metadata);
+                if let Err(err) = handle_request(state2.clone(), v).instrument(span).await {
                     tracing::error!("Failed to correctly handle request: {err}");
                 }
             }
-            Ok(None) => {
+            Ok(_) => {
                 consecutive_failure_count = 0;
             }
             Err(e) => {

@@ -16,7 +16,7 @@ use tonic::service::interceptor::InterceptedService;
 use tower::ServiceBuilder;
 use tracing::Instrument as _;
 
-use crate::state::{Machine, MachineMessage, State};
+use crate::state::{Machine, State};
 use hydra_proto::ProtoStorePath;
 use hydra_proto::{
     BuildResultInfo, BuilderRequest, JoinResponse, LogChunk, MultipartPartsRequest,
@@ -299,7 +299,7 @@ impl RunnerService for Server {
         use tokio_stream::StreamExt as _;
 
         let mut stream = req.into_inner();
-        let (input_tx, mut input_rx) = mpsc::channel::<MachineMessage>(128);
+        let (input_tx, mut input_rx) = mpsc::channel::<RunnerRequest>(128);
         let use_presigned_uploads = self.state.config.use_presigned_uploads();
         let forced_substituters = self.state.config.get_forced_substituters();
         let machine = match stream.next().await {
@@ -336,6 +336,7 @@ impl RunnerService for Server {
                     machine_id: machine_id.to_string(),
                     max_concurrent_downloads: state.config.get_max_concurrent_downloads(),
                 })),
+                metadata: hydra_tracing::propagate::get_trace_metadata(),
             }))
             .await
         {
@@ -349,19 +350,21 @@ impl RunnerService for Server {
             loop {
                 tokio::select! {
                     _ = ping_interval.tick() => {
-                        let msg = RunnerRequest {
+                        let span = tracing::info_span!("ping");
+                        let msg = span.in_scope(|| RunnerRequest {
                             message: Some(hydra_proto::runner_request::Message::Ping(SimplePingMessage {
                                 message: "ping".into(),
-                            }))
-                        };
-                        if let Err(e) = output_tx.send(Ok(msg)).await {
+                            })),
+                            metadata: hydra_tracing::propagate::get_trace_metadata(),
+                        });
+                        if let Err(e) = output_tx.send(Ok(msg)).instrument(span).await {
                             tracing::error!("Failed to send message to machine={machine_id} e={e}");
                             break
                         }
                     },
                     msg = input_rx.recv() => {
                         if let Some(msg) = msg {
-                            if let Err(e) = output_tx.send(Ok(msg.into_request())).await {
+                            if let Err(e) = output_tx.send(Ok(msg)).await {
                                 tracing::error!("Failed to send message to machine={machine_id} e={e}");
                                 break
                             }
@@ -369,9 +372,20 @@ impl RunnerService for Server {
                             break
                         }
                     },
-                    msg = stream.next() => match msg.map(|v| v.map(|v| v.message)) {
-                        Some(Ok(Some(msg))) => handle_message(&state, msg),
-                        Some(Ok(None)) => (), // empty meesage can be ignored
+                    msg = stream.next() => match msg {
+                        Some(Ok(BuilderRequest {
+                            message: Some(msg),
+                            metadata,
+                        })) => {
+                            let name = match msg {
+                                builder_request::Message::Join(_) => "BuilderRequest/Join",
+                                builder_request::Message::Ping(_) => "BuilderRequest/Ping",
+                            };
+                            let mut span = tracing::info_span!("BuilderRequest", otel.name = name, otel.kind = "server");
+                            hydra_tracing::propagate::attach_context(&mut span, &metadata);
+                            span.in_scope(|| handle_message(&state, msg));
+                        },
+                        Some(Ok(_)) => (), // empty message can be ignored
                         Some(Err(err)) => {
                             if let Some(io_err) = match_for_io_error(&err)
                                 && io_err.kind() == std::io::ErrorKind::BrokenPipe {
