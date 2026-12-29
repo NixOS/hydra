@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use object_store::{ObjectStore as _, ObjectStoreExt as _, signer::Signer as _};
+use object_store::{
+    ClientConfigKey, ObjectStore as _, ObjectStoreExt as _, RetryConfig, aws::AmazonS3ConfigKey,
+    signer::Signer as _,
+};
 use secrecy::ExposeSecret;
 use smallvec::SmallVec;
 
@@ -274,7 +277,18 @@ impl S3BinaryCacheClient {
         let mut builder = object_store::aws::AmazonS3Builder::from_env()
             .with_region(&cfg.region)
             .with_bucket_name(&cfg.bucket)
-            .with_imdsv1_fallback();
+            .with_imdsv1_fallback()
+            // The defaults give up on a download after 3 minutes, which is too
+            // short for large NARs.
+            .with_config(AmazonS3ConfigKey::Client(ClientConfigKey::Timeout), "1d")
+            .with_config(
+                AmazonS3ConfigKey::Client(ClientConfigKey::ReadTimeout),
+                "30s",
+            )
+            .with_retry(RetryConfig {
+                retry_timeout: Duration::from_hours(24),
+                ..Default::default()
+            });
 
         if let Some(credentials) = &cfg.credentials {
             builder = builder
