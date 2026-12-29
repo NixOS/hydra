@@ -48,6 +48,7 @@ impl ActivitySpans {
     }
 
     pub(crate) fn handle(&mut self, msg: &LogMessage) {
+        ::tracing::trace!(name: "LogMessage", message = ?msg);
         match msg {
             LogMessage::StartActivity(a) => self.start(a),
             LogMessage::StopActivity(a) => {
