@@ -79,6 +79,12 @@ impl ActivitySpans {
             // tracing has no array fields.
             "nix.fields" = serde_json::to_string(&a.fields).unwrap_or_default(),
         );
+        // Using a disabled span as a parent will result in disconnected spans.
+        let span = if span.is_disabled() {
+            parent.clone()
+        } else {
+            span
+        };
         self.activities
             .insert(a.id, ActivitySpan { span, phase: None });
     }
