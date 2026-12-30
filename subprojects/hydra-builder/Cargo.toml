@@ -49,15 +49,18 @@ harmonia-utils-hash.workspace       = true
 gethostname.workspace = true
 nix                   = { workspace = true, features = [ "fs" ] }
 
-binary-cache.workspace             = true
-daemon-client-utils.workspace      = true
+binary-cache.workspace = true
+daemon-client-utils.workspace = true
 harmonia-store-path-info.workspace = true
-hydra-programs.workspace           = true
-hydra-proto                        = { workspace = true, features = [ "client" ] }
-hydra-tracing                      = { workspace = true, features = [ "tonic" ] }
-nix-support.workspace              = true
-store-path-utils.workspace         = true
-store-transfer.workspace           = true
+hydra-programs.workspace = true
+hydra-proto = { workspace = true, features = [ "client" ] }
+hydra-tracing = { workspace = true, features = [ "tonic" ] }
+nix-support.workspace = true
+store-path-utils.workspace = true
+store-transfer.workspace = true
+tonic-tracing-opentelemetry = { workspace = true, optional = true, features = [
+    "tracing_level_info",
+] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 procfs-core.workspace = true
@@ -69,4 +72,4 @@ sysinfo.workspace = true
 tikv-jemallocator.workspace = true
 
 [features]
-otel = [ "hydra-tracing/otel" ]
+otel = [ "hydra-tracing/otel", "tonic-tracing-opentelemetry" ]

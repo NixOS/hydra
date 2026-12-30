@@ -201,17 +201,22 @@ impl Server {
             },
         );
 
-        let mut server = tonic::transport::Server::builder().layer(
-            ServiceBuilder::new()
-                .layer(
-                    tower_http::trace::TraceLayer::new_for_grpc().make_span_with(
-                        tower_http::trace::DefaultMakeSpan::new()
-                            .level(tracing::Level::INFO)
-                            .include_headers(false),
-                    ),
-                )
-                .map_request(hydra_tracing::propagate::accept_trace),
+        let server = tonic::transport::Server::builder().layer(
+            ServiceBuilder::new().layer(
+                tower_http::trace::TraceLayer::new_for_grpc().make_span_with(
+                    tower_http::trace::DefaultMakeSpan::new()
+                        .level(tracing::Level::INFO)
+                        .include_headers(false),
+                ),
+            ),
         );
+
+        #[cfg(not(feature = "otel"))]
+        let mut server = server;
+
+        #[cfg(feature = "otel")]
+        let mut server =
+            server.layer(tonic_tracing_opentelemetry::middleware::server::OtelGrpcLayer::default());
 
         if state.mtls.enabled() {
             tracing::info!("Using mtls");

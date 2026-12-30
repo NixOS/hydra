@@ -36,9 +36,7 @@ pub enum BuilderInterceptor {
 }
 
 impl tonic::service::Interceptor for BuilderInterceptor {
-    fn call(&mut self, request: Request<()>) -> Result<Request<()>, tonic::Status> {
-        let mut request = hydra_tracing::propagate::send_trace(request).map_err(|e| *e)?;
-
+    fn call(&mut self, mut request: Request<()>) -> Result<Request<()>, tonic::Status> {
         if let Self::Token { token } = self {
             request
                 .metadata_mut()
@@ -49,11 +47,21 @@ impl tonic::service::Interceptor for BuilderInterceptor {
     }
 }
 
+#[cfg(feature = "otel")]
+type ServiceClient = RunnerServiceClient<
+    InterceptedService<
+        tonic_tracing_opentelemetry::middleware::client::OtelGrpcService<Channel>,
+        BuilderInterceptor,
+    >,
+>;
+#[cfg(not(feature = "otel"))]
+type ServiceClient = RunnerServiceClient<InterceptedService<Channel, BuilderInterceptor>>;
+
 #[derive(Debug, Clone)]
-pub struct BuilderClient(pub RunnerServiceClient<InterceptedService<Channel, BuilderInterceptor>>);
+pub struct BuilderClient(pub ServiceClient);
 
 impl std::ops::Deref for BuilderClient {
-    type Target = RunnerServiceClient<InterceptedService<Channel, BuilderInterceptor>>;
+    type Target = ServiceClient;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
@@ -281,6 +289,11 @@ pub async fn init_client(cli: &crate::config::Cli) -> Result<BuilderClient, Buil
     } else {
         BuilderInterceptor::Noop
     };
+
+    #[cfg(feature = "otel")]
+    let channel = tower::ServiceBuilder::new()
+        .layer(tonic_tracing_opentelemetry::middleware::client::OtelGrpcLayer::default())
+        .service(channel);
 
     Ok(BuilderClient(
         RunnerServiceClient::with_interceptor(channel, interceptor)

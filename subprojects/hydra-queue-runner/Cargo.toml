@@ -76,6 +76,7 @@ nix-support.workspace                    = true
 sha2.workspace                           = true
 store-path-utils.workspace               = true
 store-transfer.workspace                 = true
+tonic-tracing-opentelemetry              = { workspace = true, optional = true }
 
 [dev-dependencies]
 harmonia-file-nar = { workspace = true, features = [ "test" ] }
@@ -88,4 +89,4 @@ procfs.workspace = true
 tikv-jemallocator.workspace = true
 
 [features]
-otel = [ "hydra-tracing/otel" ]
+otel = [ "hydra-tracing/otel", "tonic-tracing-opentelemetry" ]
