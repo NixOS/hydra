@@ -179,8 +179,7 @@ impl PresignedUploadClient {
         let (hashing_reader, _) = HashingReader::new(compressed_stream);
 
         if let Some(multipart) = &upload.multipart {
-            // Multipart objects are finalised server-side; whether the NAR was
-            // already present is decided there by the conditional Complete.
+            // The queue runner finalises it and checks if the NAR already existed.
             let (res, completion) = self
                 .upload_nar_multipart(hashing_reader, start, multipart, more_parts)
                 .await?;

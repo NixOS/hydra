@@ -370,24 +370,20 @@ impl S3BinaryCacheClient {
         }
     }
 
-    #[tracing::instrument(skip(self), err)]
-    pub async fn head_object(&self, key: &str) -> Result<bool, CacheError> {
-        let res = self.s3.head(&object_store::path::Path::from(key)).await;
-        self.s3_stats.head.fetch_add(1, Ordering::Relaxed);
-        match res {
-            Ok(_) => Ok(true),
-            Err(object_store::Error::NotFound { .. }) => Ok(false),
-            Err(e) => Err(CacheError::ObjectStore(e)),
-        }
+    async fn head_object(&self, key: &str) -> Result<bool, CacheError> {
+        Ok(self.head_object_meta(key).await?.is_some())
     }
 
-    /// Size of a stored object, or `None` if absent.
+    /// `None` if the object is absent.
     #[tracing::instrument(skip(self), err)]
-    pub async fn head_object_size(&self, key: &str) -> Result<Option<u64>, CacheError> {
+    async fn head_object_meta(
+        &self,
+        key: &str,
+    ) -> Result<Option<object_store::ObjectMeta>, CacheError> {
         let res = self.s3.head(&object_store::path::Path::from(key)).await;
         self.s3_stats.head.fetch_add(1, Ordering::Relaxed);
         match res {
-            Ok(meta) => Ok(Some(meta.size)),
+            Ok(meta) => Ok(Some(meta)),
             Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(e) => Err(CacheError::ObjectStore(e)),
         }
@@ -1168,9 +1164,25 @@ impl S3BinaryCacheClient {
         &self,
         key: &str,
         upload_id: &str,
-        parts: Vec<CompletedPart>,
+        mut parts: Vec<CompletedPart>,
     ) -> Result<WriteOutcome, CacheError> {
-        self.multipart.complete(key, upload_id, parts).await
+        parts.sort_by_key(|p| p.part_number);
+        let result = self.multipart.complete(key, upload_id, &parts).await;
+        if matches!(result, Ok(WriteOutcome::Created)) {
+            return result;
+        }
+        // An earlier attempt may have completed it. Equal ETags mean equal bytes.
+        let Ok(Some(stored)) = self.head_object_meta(key).await else {
+            return result;
+        };
+        if let Err(e) = result {
+            tracing::warn!("Completing {key} failed, but the object is present: {e}");
+        }
+        if stored.e_tag.is_some() && stored.e_tag == multipart::multipart_etag(&parts) {
+            Ok(WriteOutcome::Created)
+        } else {
+            Ok(WriteOutcome::AlreadyExists)
+        }
     }
 
     #[tracing::instrument(skip(self, narinfo), err)]
@@ -1200,18 +1212,18 @@ impl S3BinaryCacheClient {
             path: nar_url.clone(),
         };
 
-        // FileHash/FileSize must describe the stored object, not this upload's
-        // (possibly discarded) compression. The NAR is write-once: when it was
-        // already present another upload's compression is stored, so recompute
-        // its hash; otherwise our reported FileHash is correct and we only
-        // confirm the size.
+        // FileHash/FileSize must describe the stored object, which may have a
+        // different compression if it was already present.
         let file_size = if nar_already_present {
             let (file_hash, file_size) =
                 self.object_file_hash(&nar_url).await?.ok_or_else(missing)?;
             narinfo.info.download_hash = Some(file_hash);
             file_size
         } else {
-            self.head_object_size(&nar_url).await?.ok_or_else(missing)?
+            self.head_object_meta(&nar_url)
+                .await?
+                .ok_or_else(missing)?
+                .size
         };
         narinfo.info.download_size = Some(file_size);
 
