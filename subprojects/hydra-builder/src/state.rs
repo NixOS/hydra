@@ -11,6 +11,7 @@ use harmonia_protocol::daemon_wire::types2::BuildResultSuccess;
 use harmonia_store_remote::DaemonStore as _;
 use hashbrown::HashMap;
 
+use crate::activity_spans::ActivitySpans;
 use crate::error::BuilderError;
 use crate::grpc::BuilderClient;
 use crate::types::BuildTimings;
@@ -433,8 +434,11 @@ impl State {
                 line.push(b'\n');
                 let _ = log_tx.send(line.into());
             };
+
+            let mut activity_spans = ActivitySpans::new(tracing::Span::current());
             while let Some(msg) = result_log.as_mut().next().await {
                 use harmonia_protocol::log::{Field, LogMessage, ResultType};
+                activity_spans.handle(&msg);
                 match msg {
                     LogMessage::Message(m) => {
                         send_line(&m.text);
@@ -454,6 +458,7 @@ impl State {
                     _ => {}
                 }
             }
+            drop(activity_spans);
             drop(log_tx);
             result_log.await.wrap_err("build_derivation failed")?
         };
