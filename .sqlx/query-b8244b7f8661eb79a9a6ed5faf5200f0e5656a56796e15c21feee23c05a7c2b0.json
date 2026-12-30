@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT ON (o.name) o.name, o.path AS \"path!\"\n              FROM buildsteps s\n              -- A resolved step records no outputs of its own; they are\n              -- those of the resolved drv's successful step. As in\n              -- resolve_drv_output_chains, resolvedDrvPath is a bare\n              -- basename.\n              LEFT JOIN buildsteps sr\n                  ON sr.drvPath = $2 || '/' || s.resolvedDrvPath\n                  AND sr.status = 0\n              JOIN buildstepoutputs o\n                  ON o.build = COALESCE(sr.build, s.build)\n                  AND o.stepnr = COALESCE(sr.stepnr, s.stepnr)\n              WHERE s.drvpath = $1 AND o.path IS NOT NULL\n              ORDER BY o.name, s.build DESC, s.stepnr DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "buildstepoutputs",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "path!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "buildstepoutputs",
+            "name": "path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "b8244b7f8661eb79a9a6ed5faf5200f0e5656a56796e15c21feee23c05a7c2b0"
+}
