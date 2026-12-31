@@ -218,6 +218,9 @@
         // (nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
           install = hydraJobs.nixosTests.install.${system};
           validate-openapi = hydraJobs.nixosTests.validate-openapi.${system};
+          module-docs = pkgs.callPackage ./packaging/check-module-docs.nix {
+            inherit (self) nixosModules darwinModules;
+          };
         })
       );
 
